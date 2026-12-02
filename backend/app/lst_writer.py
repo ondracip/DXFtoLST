@@ -1,0 +1,313 @@
+"""Post-processor: plán pálení -> LST (Trumpf, Sinumerik 840D).
+
+Struktura výstupu je převzata z ukázkového programu:
+    hlavička zakázky (BD..ED)  +  blok programu (BD..ED):
+    EINRICHTEPLAN_INFO, ANALYTICS_DATA, PROGRAM_PROPERTIES, SHEET_TECH, MACHINE_LOAD_DATA,
+    LTT_STAMM (technologie), LTT_CALLS, PARTS_IN_PROGRAM(_POS), MICROJOINT, LEAD_IN,
+    TOPS_DATA, **PROGRAMM** (SP1 = kontury v G91, HP = hlavní program), CONSUMPTION_TIMES.
+
+Statické části jsou v ``templates/*.tpl`` (vytažené ze vzorku), generuje se jen
+sekce PROGRAMM a proměnná pole označená ``{{ZASTUPCE}}``.
+
+Pozice v SP1 jsou inkrementální (G91). Přírůstky se počítají z *zaokrouhlených* absolutních
+poloh (v celých tisícinách mm), takže se chyba zaokrouhlení nikdy nehromadí.
+"""
+from __future__ import annotations
+
+import re
+import uuid
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+from .config import Settings, TechConfig
+from .geometry import Point, Seg, path_length
+from .models import JobMeta, Operation, Plan
+
+TEMPLATE_DIR = Path(__file__).parent / "templates"
+ENCODING = "cp1250"   # kódování původních LST (v šablonách je jen 'ä', 'ß', 'ü')
+
+
+# ====================================================================== formátování
+def f3(v: int) -> str:
+    """Celé tisíciny mm -> '-12.345' (vždy 3 desetinná místa, bez '+', bez '-0.000')."""
+    sign = "-" if v < 0 else ""
+    a = abs(v)
+    return f"{sign}{a // 1000}.{a % 1000:03d}"
+
+
+def _axes(dx: int, dy: int) -> str:
+    return (f"X{f3(dx)}" if dx else "") + (f"Y{f3(dy)}" if dy else "")
+
+
+def _ij(i: int, j: int) -> str:
+    return (f"I{f3(i)}" if i else "") + (f"J{f3(j)}" if j else "")
+
+
+def _milli(v: float) -> int:
+    return int(round(v * 1000.0))
+
+
+# ====================================================================== NC builder
+class NcText:
+    """Skládá očíslované řádky NC programu (N10, N20, ...) a hlídá modální G-kód."""
+
+    def __init__(self, start: Point = (0.0, 0.0)):
+        self.lines: List[str] = []
+        self.n = 0
+        self.ix, self.iy = _milli(start[0]), _milli(start[1])
+        self.modal = "G01"
+
+    def put(self, text: str) -> None:
+        self.n += 10
+        sep = " " if text.startswith("MSG(") else ""      # ve vzorku: 'N10 MSG(...)', ale 'N20G91'
+        self.lines.append(f"N{self.n}{sep}{text}")
+
+    def line_to(self, p: Point) -> None:
+        tx, ty = _milli(p[0]), _milli(p[1])
+        dx, dy = tx - self.ix, ty - self.iy
+        if dx == 0 and dy == 0:
+            return
+        self.put(("" if self.modal == "G01" else "G01") + _axes(dx, dy))
+        self.modal, self.ix, self.iy = "G01", tx, ty
+
+    def arc_to(self, s: Seg) -> None:
+        assert s.c is not None
+        full = s.is_full_circle
+        tx, ty = (self.ix, self.iy) if full else (_milli(s.p1[0]), _milli(s.p1[1]))
+        dx, dy = tx - self.ix, ty - self.iy
+        if dx == 0 and dy == 0 and not full:
+            return                                         # oblouk < 1 µm – vynechat (jinak by se četl jako kružnice)
+        i = _milli(s.c[0]) - self.ix
+        j = _milli(s.c[1]) - self.iy
+        g = "G03" if s.sweep > 0 else "G02"
+        self.put(g + _axes(dx, dy) + _ij(i, j))
+        self.modal, self.ix, self.iy = g, tx, ty
+
+    def seg_to(self, s: Seg) -> None:
+        self.arc_to(s) if s.is_arc else self.line_to(s.p1)
+
+    def force_g01(self) -> None:
+        self.modal = ""      # příští přímka bude mít explicitní G01
+
+
+def emit_operation(nc: NcText, op: Operation, first: bool, tech: TechConfig, number: Optional[int] = None) -> None:
+    """Jedna kontura: [přejezd] propal -> kompenzace -> nájezd -> kontura -> přesah -> výjezd -> laser off."""
+    nc.put(f";(CISLO OBRYSU:{op.number if number is None else number})")
+    if not first:
+        if op.lifted:
+            nc.put(";(POZOR: PREJEZD NAD VYRIZNUTOU PLOCHOU)")
+        nc.force_g01()
+        for wp in op.travel[1:]:          # travel[0] = konec předchozí operace
+            nc.line_to(wp)
+    li = op.lead_in
+    nc.put(tech.pierce_cmd.format(table=tech.table))
+    nc.put(tech.comp_cmd)
+    nc.line_to(li.segs[0].p1)             # propalová přímka (SprintLine)
+    nc.put(tech.cut_cmd.format(table=tech.table))
+    nc.line_to(li.segs[1].p1)             # krátká přímka řezné technologie
+    nc.arc_to(li.segs[2])                 # tečný nájezdový oblouk
+    for s in op.contour.segs:
+        nc.seg_to(s)
+    for s in op.overcut:                  # přesah (overcut) po kontuře
+        nc.seg_to(s)
+    if op.exit_arc is not None:           # tečný výjezd do odpadu
+        nc.arc_to(op.exit_arc)
+    nc.put(tech.off_cmd)
+
+
+# ====================================================================== časy / spotřeby
+def estimate_times(plan: Plan, tech: TechConfig, part: Optional[int] = None) -> Dict[str, float]:
+    """Hrubý odhad strojního času [s] – kalibrováno na vzorek (162 kontur = 6,95 min).
+
+    ``part`` = jen jeden kus; jinak celý program (všechny kopie dílu).
+    """
+    ops = plan.operations if part is None else plan.ops_of(part)
+    cut_s = sum(o.cut_length for o in ops) / (tech.cut_speed_mpm * 1000.0 / 60.0)
+    rapid_s = sum(path_length(o.travel) for o in ops[1:]) / (tech.rapid_speed_mpm * 1000.0 / 60.0)
+    over_s = len(ops) * tech.overhead_s_per_contour
+    return {"cut_s": cut_s, "rapid_s": rapid_s, "overhead_s": over_s, "total_s": cut_s + rapid_s + over_s}
+
+
+def _hms(minutes: float) -> str:
+    total = int(round(minutes * 60))
+    return f"{total // 3600:02d} : {(total % 3600) // 60:02d} : {total % 60:02d} [h:min:s]"
+
+
+def _m_ss(minutes: float) -> str:
+    total = int(round(minutes * 60))
+    return f"{total // 60}.{total % 60:02d}"
+
+
+# ====================================================================== sekce PROGRAMM
+def build_sp(plan: Plan, settings: Settings, part: int = 1) -> List[str]:
+    """Podprogram ``SP<part>``: kontury jednoho kusu (číslování kontur začíná od 1)."""
+    ops = plan.ops_of(part)
+    nc = NcText(start=ops[0].pierce)
+    nc.put(f'MSG("CISLO PODPROGRAMU,SP{part}")')
+    nc.put("G91")
+    nc.put(f";(CISLO DILU:{part})")
+    nc.put("TC_POS_LEVEL(40.0)")
+    for k, op in enumerate(ops):
+        emit_operation(nc, op, first=(k == 0), tech=settings.tech, number=k + 1)
+    nc.put("G01")
+    nc.put("G90")
+    nc.put("M17")
+    nc.put("M02")
+    return nc.lines
+
+
+def build_sp1(plan: Plan, settings: Settings) -> List[str]:
+    return build_sp(plan, settings, 1)
+
+
+def build_hp(plan: Plan, meta: JobMeta, settings: Settings, guid_nc: str) -> List[str]:
+    sh = settings.sheet
+    nc = NcText()
+    nc.put(f'MSG("CISLO HLAVNIHO PROGRAMU,{meta.program_name}")')
+    nc.put('MSG("CUT V21.03.55 B00 - TruLaser 3060 (L66) - SIEMENS")')
+    nc.put(f'MSG("ROZMERY PLECHOVE DESKY {sh.thickness:.2f} X {sh.x:.2f} X {sh.y:.2f} ")')
+    nc.put(f";(DATUM: {meta.date} CAS: {meta.time_hms})")
+    nc.put(f'MSG("scope begin NcProgramGuid: {guid_nc}")')
+    nc.put("G71")
+    nc.put("F141000")
+    nc.put('TC_MICROJOINT("MIJO-1")')
+    nc.put("TC_PCS_PIERCE")
+    nc.put(f";(NAZEV DESKY: {meta.program_name}.LST)")
+    nc.put(f";(NAZEV PRENOSU: {meta.program_name}.LST PROGRAMOVE CYKLY: {meta.repeats})")
+    nc.put(";(STROJ: L66 TYP: 51)")
+    nc.put(";(RIDICI SYSTEM SIN 840D VERZE:)")
+    nc.put("TC_POS_LEVEL(40.0)")
+    nc.put('TC_SHEET_TECH("SHT-1");BLECHLAGE')
+    nc.put('TC_SHEET_LOAD("SHL-1")')
+    nc.put(";GOTOF ENTRY_LASER")
+    n_parts = plan.copies
+    for k in range(1, n_parts + 1):
+        ops = plan.ops_of(k)
+        nc.put(";ENTRY_LASER:")
+        nc.put(f";(CISLO DILU:{k} BEZNE CISLO: 1 )")
+        # přejezd na první propal kusu (absolutně, G90); u 2. a dalších kusů po vypočtené objížďce
+        for wp in ops[0].travel[1:-1] if k > 1 else []:
+            nc.put(f"X{f3(_milli(wp[0]))}Y{f3(_milli(wp[1]))}")
+        p = ops[0].pierce
+        nc.put(f"X{f3(_milli(p[0]))}Y{f3(_milli(p[1]))}")
+        nc.put(f"SP{k}")
+        nc.put(f"TC_PART_END({k})")
+    nc.put("TC_LASER_OFF(2)")
+    nc.put("TC_PART_END(-1)")
+    nc.put(f'MSG("scope end NcProgramGuid: {guid_nc}")')
+    nc.put("G04F1")
+    nc.put("M30")
+    return nc.lines
+
+
+# ====================================================================== šablony
+def _render(template: str, ctx: Dict[str, str]) -> str:
+    def repl(m: "re.Match[str]") -> str:
+        key = m.group(1)
+        if key not in ctx:
+            raise KeyError(f"V šabloně LST chybí hodnota pro {{{{{key}}}}}")
+        return ctx[key]
+
+    out = re.sub(r"\{\{([A-Z0-9_]+)\}\}", repl, template)
+    return out
+
+
+def _load(name: str) -> str:
+    return (TEMPLATE_DIR / name).read_bytes().decode(ENCODING)
+
+
+def build_context(plan: Plan, meta: JobMeta, settings: Settings, nc_bytes: int, t: Dict[str, float]) -> Dict[str, str]:
+    sh = settings.sheet
+    n = plan.copies
+    total_min = t["total_s"] / 60.0
+    part_min = total_min / n                       # čas jednoho kusu
+    cut_len = plan.cut_length                      # celý program
+    part_cut_len = cut_len / n
+    gas = t["cut_s"] * settings.tech.gas_l_per_s
+    pos_rows = "\n".join(
+        f"DA,{k},'{meta.program_name}','{meta.part_id}',{px:.2f},{py:.2f},{plan.part_w:.2f},{plan.part_h:.2f},0.00,"
+        f"{plan.centroid[0] - plan.part_x + px:.2f},{plan.centroid[1] - plan.part_y + py:.2f},0,\n"
+        f"* 0,'','',1,'1',1,0,-1,1"
+        for k, (px, py) in enumerate(plan.positions, start=1)
+    )
+    return {
+        "JOB": meta.job,
+        "PART_ID": meta.part_id,
+        "PROGNAME": meta.program_name,
+        "DATE": meta.date,
+        "REPEATS": str(meta.repeats),
+        "MEMORY": str(nc_bytes),
+        "SHEET_WEIGHT": f"{sh.x * sh.y * sh.thickness * sh.density * 1e-6:.2f}",
+        "TIME_MIN": f"{total_min:.2f}",
+        "PART_TIME_MIN2": f"{part_min:.2f}",
+        "PART_MS": _m_ss(part_min),
+        "PART_TIME_MIN4": f"{part_min:.4f}",
+        "TOTAL_HMS": _hms(total_min),
+        "PART_HMS": _hms(part_min),
+        "TOTAL_MS": _m_ss(total_min),
+        "CUT_LEN_TOTAL": f"{cut_len:.2f}",
+        "PART_CUT_LEN": f"{part_cut_len:.2f}",
+        "GUID_JOB": str(uuid.uuid4()),
+        "GUID_SESSION": str(uuid.uuid4()),
+        "GUID_NC": "",                                  # doplní se níž (musí být shodný s HP)
+        "AREA": f"{plan.part_area:.2f}",
+        "N_CONTOURS": str(plan.n_contours // n),
+        "DIM_X3": f"{plan.part_w:.3f}",
+        "DIM_Y3": f"{plan.part_h:.3f}",
+        "DIM_X2": f"{plan.part_w:.2f}",
+        "DIM_Y2": f"{plan.part_h:.2f}",
+        "CG_X3": f"{plan.centroid[0] - plan.part_x:.3f}",
+        "CG_Y3": f"{plan.centroid[1] - plan.part_y:.3f}",
+        "CG_ABS_X": f"{plan.centroid[0]:.2f}",
+        "CG_ABS_Y": f"{plan.centroid[1]:.2f}",
+        "POS_X": f"{plan.part_x:.2f}",
+        "POS_Y": f"{plan.part_y:.2f}",
+        "THICK2": f"{sh.thickness:.2f}",
+        "SHEET_X2": f"{sh.x:.2f}",
+        "USED_Y2": f"{max(y for _, y in plan.positions) + plan.part_h + sh.used_y_offset:.2f}",
+        "SHEET_Y2": f"{sh.y:.2f}",
+        "MATERIAL": sh.material,
+        "DENSITY3": f"{sh.density:.3f}",
+        "SHEET_CODE": f"ST0M{int(round(sh.thickness * 100)):04d}----{sh.x:g}x{sh.y:g}",
+        "QTY": str(n),
+        "QTY_P": f"{n}P",
+        "SP_RANGE": "SP1" if n == 1 else f"SP1-SP{n}",
+        "POS_ROWS": pos_rows,
+        "POS_COUNT": str(n),
+        "REMNANT_S": "0.00",
+        "CONSUMPTION_N": "1",
+        "CONSUMPTION_ROWS": f"DA,1,2,{t['total_s']:.2f},1,2.70,16.7,0.00,{gas:.2f},0.00,0\n",
+    }
+
+
+def build_lst(plan: Plan, meta: JobMeta, settings: Settings) -> Tuple[bytes, Dict[str, float]]:
+    """Vrátí (obsah LST v cp1250 s CRLF, odhad časů)."""
+    if not plan.operations:
+        raise ValueError("Plán neobsahuje žádné kontury.")
+    t = estimate_times(plan, settings.tech)
+    guid_nc = str(uuid.uuid4())
+
+    n_parts = plan.copies
+    for k in range(1, n_parts + 1):
+        if not plan.ops_of(k):
+            raise ValueError(f"Kus č. {k} nemá žádné kontury.")
+    sps = [build_sp(plan, settings, k) for k in range(1, n_parts + 1)]
+    hp = build_hp(plan, meta, settings, guid_nc)
+    total_min = t["total_s"] / 60.0
+    rows: List[str] = [f"ZA,DA,{n_parts + 1}"]
+    for k, sp in enumerate(sps, start=1):
+        sp_min = estimate_times(plan, settings.tech, part=k)["total_s"] / 60.0
+        rows += [f"DA,'SP{k}','UP','J629_1',{sp_min:.2f},'LST',1,0", "START_TEXT", *sp, "STOP_TEXT"]
+    rows += [f"DA,'{meta.program_name}','HP','J629_1',{total_min:.2f},'LST',1,0", "START_TEXT", *hp, "STOP_TEXT"]
+    programm = "\n".join(rows)
+    all_lines = [ln for sp in sps for ln in sp] + hp
+    nc_bytes = len("\n".join(all_lines).encode(ENCODING)) + 2 * len(all_lines)
+
+    ctx = build_context(plan, meta, settings, nc_bytes, t)
+    ctx["GUID_NC"] = guid_nc
+    ctx["PROGRAMM_DATA"] = programm
+
+    block = _render(_load("program_block.tpl"), ctx)
+    header = _render(_load("job_header.tpl"), ctx)
+    text = header + "\n" + block + "\n"
+    return text.replace("\n", "\r\n").encode(ENCODING), t

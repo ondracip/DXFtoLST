@@ -1,0 +1,116 @@
+"""FastAPI: nahrání DXF -> LST + náhled dráhy.
+
+Spuštění:  uvicorn app.main:app --reload --port 8000
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+from typing import Any, Dict, Optional
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
+from pydantic import BaseModel, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
+
+from .config import DEFAULT_SETTINGS, MAX_QUANTITY, MAX_THICKNESS, MIN_THICKNESS, thickness_rules
+from .pipeline import ConversionError, ConvertResult, convert_dxf
+
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
+app = FastAPI(title="DXF -> LST (Trumpf TruLaser)", version="1.0.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.environ.get("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(","),
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class ConvertParams(BaseModel):
+    """Volitelná přepsání výchozí technologie (vše v mm). Nezadané = hodnoty z config.py."""
+
+    overcut: Optional[float] = Field(None, ge=0, le=10)
+    out_arc_radius: Optional[float] = Field(None, ge=0, le=5)
+    pierce_len: Optional[float] = Field(None, ge=0.5, le=30)
+    approach_len: Optional[float] = Field(None, ge=0.1, le=5)
+    arc_radius: Optional[float] = Field(None, ge=0.2, le=5)
+    pierce_clearance: Optional[float] = Field(None, ge=0.5, le=50)
+    line_clearance: Optional[float] = Field(None, ge=0, le=10)
+    margin: Optional[float] = Field(None, ge=0, le=200)
+    thickness: Optional[float] = Field(None, ge=MIN_THICKNESS, le=MAX_THICKNESS)
+    quantity: Optional[int] = Field(None, ge=1, le=MAX_QUANTITY)
+    sheet_x: Optional[float] = Field(None, ge=100, le=10000)
+    sheet_y: Optional[float] = Field(None, ge=100, le=10000)
+    part_gap: Optional[float] = Field(None, ge=0, le=500)
+    join_tol: Optional[float] = Field(None, gt=0, le=1)
+
+    def overrides(self) -> Dict[str, Any]:
+        return self.model_dump(exclude_none=True)
+
+
+async def _run(file: UploadFile, params: str) -> ConvertResult:
+    try:
+        overrides = ConvertParams(**json.loads(params or "{}")).overrides()
+    except (json.JSONDecodeError, ValidationError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail=f"Neplatné parametry: {exc}") from exc
+
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Soubor je příliš velký (limit 25 MB).")
+    if not content:
+        raise HTTPException(status_code=422, detail="Soubor je prázdný.")
+    try:
+        return await run_in_threadpool(convert_dxf, content, file.filename or "part.dxf", overrides)
+    except ConversionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/api/health")
+def health() -> Dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/api/lead-defaults")
+def lead_defaults(thickness: float = 5.0) -> Dict[str, Any]:
+    """Automaticky dopočtené hodnoty pro danou tloušťku (zobrazují se ve formuláři jako výchozí)."""
+    try:
+        rules = thickness_rules(thickness)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    matched = abs(thickness - DEFAULT_SETTINGS.sheet.thickness) < 1e-9
+    return {"thickness": thickness, "values": rules, "tech_matched": matched}
+
+
+@app.post("/api/convert")
+async def convert(file: UploadFile = File(...), params: str = Form("{}")) -> Dict[str, Any]:
+    """JSON: LST (base64, kódování cp1250), statistiky, varování a náhled drah."""
+    r = await _run(file, params)
+    return {
+        "filename": r.filename,
+        "lst_base64": base64.b64encode(r.lst).decode("ascii"),
+        "stats": r.stats,
+        "warnings": r.warnings,
+        "preview": r.preview,
+    }
+
+
+@app.post("/api/convert/lst")
+async def convert_raw(file: UploadFile = File(...), params: str = Form("{}")) -> Response:
+    """Přímo soubor .LST ke stažení (pro curl / skripty)."""
+    r = await _run(file, params)
+    return Response(
+        content=r.lst,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{r.filename}"'},
+    )
+
+
+# --- Nasazení na web: hotový frontend (vite build) se servíruje ze stejné adresy jako API ---------------------
+_STATIC = os.environ.get("STATIC_DIR", "")
+if _STATIC and os.path.isdir(_STATIC):
+    from fastapi.staticfiles import StaticFiles
+
+    app.mount("/", StaticFiles(directory=_STATIC, html=True), name="frontend")

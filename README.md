@@ -1,2 +1,93 @@
-# DXFtoLST
-převod dxf do lst pro TRUMPF
+# DXF → LST (Trumpf TruLaser, Sinumerik 840D)
+
+Webová aplikace: nahrajete 2D DXF kontury, backend z nich sestaví pálicí plán a vygeneruje `.LST`
+ve stejné struktuře jako váš vzorek `12603551.LST` (TruLaser 3060 / L66, St37 5 mm, N2, 4000 W).
+
+## Struktura
+
+```
+dxf2lst/
+├── backend/
+│   ├── app/
+│   │   ├── main.py        FastAPI: POST /api/convert (JSON + náhled), POST /api/convert/lst (soubor)
+│   │   ├── pipeline.py    celý řetěz DXF → LST + statistiky + náhled pro frontend
+│   │   ├── dxf_reader.py  ezdxf: LINE, ARC, CIRCLE, (LW)POLYLINE s bulge, INSERT, SPLINE → úsečky
+│   │   ├── chain.py       spojení prvků do uzavřených kontur (tolerance, duplicity)
+│   │   ├── topology.py    shapely: díra / obrys / ostrov, zanoření, orientace (díra CCW, obrys CW)
+│   │   ├── leadin.py      čistá matematika nájezdu a výjezdu (přímka → přímka → tečný oblouk)
+│   │   ├── planner.py     shapely: kandidáti startu, kontrola nájezdu v odpadu, pořadí, bezkolizní přejezdy
+│   │   ├── lst_writer.py  post-processor: NC (G91, TC_LASER_ON, T_LEFT …) + šablony LST
+│   │   ├── config.py      KONSTANTY: tabule, materiál, technologie, nájezd/výjezd, plánování
+│   │   ├── geometry.py    Seg (úsečka/oblouk), Contour
+│   │   ├── models.py      Operation, Plan, JobMeta
+│   │   ├── cli.py         python -m app.cli vstup.dxf -o vystup.LST
+│   │   └── templates/     statické bloky LST vytažené ze vzorku (LTT_STAMM 417 sloupců apod.)
+│   ├── tests/             pytest (proti vašemu vzorku i generované případy)
+│   └── requirements.txt
+└── frontend/              React + Vite + TypeScript + TailwindCSS
+    └── src/components/
+        ├── DxfConverter.tsx   nahrání (drag & drop), parametry, chyby, varování, stažení LST
+        └── PathPreview.tsx    SVG náhled: pořadí pálení, přejezdy, zoom, posun, přehrávání
+```
+
+## Spuštění
+
+```bash
+# backend
+cd backend && python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn app.main:app --reload --port 8000
+
+# frontend (jiný terminál; /api se proxuje na :8000)
+cd frontend && npm install && npm run dev      # http://localhost:5173
+
+# testy
+cd backend && pip install -r requirements-dev.txt && pytest
+```
+
+## Co se děje s geometrií
+
+1. **Spojení** prvků do uzavřených kontur; otevřené řetězce se ohlásí a nepálí se.
+2. **Klasifikace** podle zanoření (vrstvy se nepoužívají – ve vašem DXF jsou všechny entity na vrstvě `0`):
+   lichá hloubka = díra (CCW, G03), sudá = obrys / ostrov (CW, G02). Odpad je tak vždy vlevo (`T_LEFT`).
+3. **Nájezd** z odpadu: propal → přímka 5,7 mm (SprintLine) → přímka 0,3 mm (LTT2) → tečný oblouk R0,8 / 90°
+   do bodu na kontuře. U díry uvnitř díry, u obrysu vně dílu. Ověřuje se proti oblasti odpadu
+   (odstup propalu 2 mm, dráhy 0,25 mm); u malých děr se zkouší kratší varianty.
+4. **Výjezd**: přesah po kontuře (overcut 1 mm) + tečný oblouk do odpadu (R0,8).
+5. **Pořadí**: kontura až po všech konturách uvnitř ní (díry před obrysem); uvnitř dílu hladový výběr nejbližšího propalu.
+6. **Přejezdy** nesmějí vést přes už vyříznuté díry (zóna +3 mm); překážky se objíždějí po konvexní obálce.
+   Když to nejde, přejezd se označí `lifted`, vypíše varování a do NC jde komentář.
+7. **LST**: pozice v `SP1` jsou G91 přírůstky počítané ze zaokrouhlených absolutních poloh (bez driftu),
+   `HP` najíždí absolutně na první propal. Díl se na tabuli klade na (10; 10) jako ve vzorku.
+
+## Tloušťka materiálu a počet kusů
+
+- **Tloušťka** (0,5–25 mm): z ní se dopočtou nájezd (propal, přísun, poloměr), výjezd (poloměr, přesah), odstup
+  propalu od kontur, odsazení od okraje a mezera mezi kusy – pravidla jsou ve funkci `thickness_rules` v `config.py`.
+  Pro 5 mm dávají přesně hodnoty ze vzorku; pro ostatní tloušťky jde o **orientační škálování** (ověřeno je jen 5 mm).
+  Každou hodnotu lze ve formuláři přepsat (prázdné pole = automaticky).
+- **Technologie**: tabulka LTT_STAMM, rychlosti a časy ve šabloně jsou jen pro 5 mm St37-50. Pro jinou tloušťku
+  aplikace zobrazí varování a stažení LST vyžaduje potvrzení; do LST se zapíše tloušťka a rozměr tabule,
+  technologii je nutné doplnit v TruTops.
+- **Počet kusů** = kopie dílu v mřížce na jedné tabuli (řádky zleva doprava, odspodu). Každý kus je vlastní podprogram
+  `SPk`, `HP` je vypálí postupně jako ve vzorku. Nevejdou-li se, převod skončí chybou s maximálním počtem.
+  Tabuli (X, Y) a mezeru lze zadat. Přejezdy mezi kusy se plánují mimo už vyříznuté kusy.
+
+## Kde jsou „hardcodované“ hodnoty
+
+`backend/app/config.py` (tabule 3650×1500, 5 mm, `St37-50`, tabulka `ST050MD0-N2S0-30-2`, nájezd, výjezd, rychlosti)
+a `backend/app/templates/*.tpl` (technologická tabulka LTT_STAMM a ostatní statické bloky ze vzorku).
+
+## Omezení – přečtěte před použitím na stroji
+
+- **Vždy nejdřív simulace v TruTops / na řídicím systému.** Program nebyl na stroji spuštěn.
+- TruTops u vzorku **zaobluje ostré rohy** (oblouky R≈0,4) a **naklání** nájezdovou přímku o 5–9°;
+  tento generátor jede přesně po DXF a nájezd je kolmý (oblouk 90°). Dráha je proto o pár mm jiná.
+- Negeneruje se `SP2` ze vzorku (dělicí řez pásu, `BLECHDICKE_MESSEN`) ani mikrospoje (tabulka `MIJO-1` je jen přenesená ze vzorku).
+- Časy a spotřeby plynu jsou odhad kalibrovaný na vzorek.
+- Kódování LST je cp1250 s CRLF; české texty v šablonách jsou záměrně bez diakritiky.
+
+## Nasazení na web (zdarma)
+
+Soubor `Dockerfile` sestaví frontend i backend do jednoho kontejneru (jedna adresa, bez CORS).
+Postup pro Render.com je v konverzaci / viz níže: GitHub repozitář → Render „New Web Service“ → Docker → tarif Free.

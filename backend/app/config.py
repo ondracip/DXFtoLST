@@ -1,0 +1,171 @@
+"""Pevné konstanty stroje, materiálu a technologie.
+
+Hodnoty jsou zatím "hardcoded" podle vzorového programu 12603551.LST
+(TruLaser 3060 / L66, Sinumerik 840D, St37 5 mm, N2, 4000 W, tabule 3650 x 1500).
+Až budete chtít technologické tabulky parametrizovat, stačí upravit tento soubor
+a statické bloky v ``templates/`` (LTT_STAMM apod.).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from typing import Any, Dict, List, Tuple
+
+
+REF_THICKNESS = 5.0        # jediná tloušťka, pro kterou je technologie ověřená vzorkem LST
+MIN_THICKNESS = 0.5
+MAX_THICKNESS = 25.0
+MAX_QUANTITY = 500
+
+
+def _r(v: float, nd: int = 2) -> float:
+    return round(v, nd)
+
+
+def thickness_rules(t: float) -> Dict[str, float]:
+    """Výchozí nájezdy / výjezdy / odstupy podle tloušťky materiálu [mm].
+
+    Pro 5 mm dávají přesně hodnoty ze vzorku LST (propal 5,7 + 0,3, R0,8, přesah 1,0).
+    Ostatní tloušťky jsou ŠKÁLOVÁNÍ těchto hodnot (inženýrský odhad, ve vzorku ověřeno jen 5 mm):
+    delší propal i větší poloměry u silnějšího plechu, větší odstupy mezi díly.
+    Každou hodnotu lze v aplikaci ručně přepsat.
+    """
+    if not (MIN_THICKNESS <= t <= MAX_THICKNESS):
+        raise ValueError(f"Tloušťka materiálu musí být {MIN_THICKNESS:g}–{MAX_THICKNESS:g} mm.")
+    radius = _r(min(max(0.16 * t, 0.5), 2.5))
+    return {
+        "pierce_len": _r(max(3.0, 1.14 * t)),
+        "approach_len": _r(max(0.2, 0.06 * t)),
+        "arc_radius": radius,
+        "overcut": _r(max(0.5, 0.2 * t)),
+        "out_arc_radius": radius,
+        "pierce_clearance": _r(max(1.5, 0.4 * t)),
+        "line_clearance": _r(max(0.25, 0.05 * t)),
+        "min_segment_len": _r(max(4.0, 0.8 * t)),
+        "route_clearance": _r(max(3.0, 0.6 * t)),
+        "margin": _r(max(10.0, 2.0 * t)),
+        "part_gap": _r(max(10.0, 2.0 * t)),
+    }
+
+
+@dataclass(frozen=True)
+class SheetConfig:
+    x: float = 3650.0            # rozměr tabule X [mm]
+    y: float = 1500.0            # rozměr tabule Y [mm]
+    thickness: float = 5.0       # tloušťka [mm]
+    material: str = "St37-50"
+    density: float = 8.0         # kg/dm3 – tak počítá TruTops hmotnost tabule (219 kg ve vzorku)
+    margin: float = 10.0         # odsazení dílu od rohu tabule (X i Y) – ve vzorku 10 / 10
+    edge_clearance: float = 3.0  # minimální vzdálenost nájezdu od okraje tabule
+    used_y_offset: float = 12.0  # "použitá výška" = okraj dílu + 12 mm (TOPS_DATA 641)
+
+
+@dataclass(frozen=True)
+class TechConfig:
+    table: str = "ST050MD0-N2S0-30-2"   # název technologické tabulky (LTT_STAMM)
+    cut_speed_mpm: float = 4.7          # SCHN-GR-N rychlost [m/min] z LTT_STAMM
+    overhead_s_per_contour: float = 1.05  # propal + zrychlení; kalibrováno na vzorek (6,95 min / 162 kontur)
+    rapid_speed_mpm: float = 141.0      # F141000
+    gas_l_per_s: float = 19.14          # kalibrováno na CONSUMPTION_TIMES ve vzorku
+    # Řádky NC programu přesně podle vzorku:
+    pierce_cmd: str = 'TC_LASER_ON(9,"{table}",10,110);SprintLine'
+    cut_cmd: str = 'TC_LASER_ON(11,"{table}",0,100);LTT2'
+    comp_cmd: str = "TC_LASERCORR_ON(T_LEFT)"
+    off_cmd: str = "TC_LASER_OFF(3);SprintLine_ENDE"
+
+
+@dataclass(frozen=True)
+class LeadConfig:
+    # Nájezd (lead-in): propalová přímka -> krátká přímka -> tečný oblouk na kontuře.
+    # Ve vzorku: 5.7 + 0.3 mm u 150 ze 162 kontur, zkrácená varianta 4.88 + 0.26 mm u 12 kontur
+    # (to je druhá položka v ``variants``), poloměr 0.8 u všech. TruTops navíc naklání přímku o 5–9°
+    # (oblouk 96–99°); tento generátor používá kolmý nájezd s obloukem 90°.
+    pierce_len: float = 5.7      # přímka s technologií "SprintLine" (TC_LASER_ON 9)
+    approach_len: float = 0.3    # přímka s řeznou technologií (TC_LASER_ON 11)
+    arc_radius: float = 0.8
+    arc_angle_deg: float = 90.0
+    # Výjezd (lead-out): přesah po kontuře (overcut) + volitelný tečný oblouk do odpadu.
+    overcut: float = 1.0
+    out_arc_radius: float = 0.8  # 0 = bez výjezdového oblouku
+    out_arc_angle_deg: float = 90.0
+    # Pomocné prahy validace
+    min_segment_len: float = 4.0     # kratší prvky nejsou kandidáty pro start kontury
+    line_clearance: float = 0.25     # min. odstup dráhy nájezdu od materiálu [mm]
+    pierce_clearance: float = 2.0    # min. odstup bodu propalu od hrany [mm]
+    trunc: float = 0.5               # posledních 0,5 mm oblouku u kontury se neověřuje (je tečný)
+    max_candidates_per_contour: int = 24
+
+    def variants(self) -> List[Tuple[float, float, float]]:
+        """(propalová přímka, přímka řezu, poloměr) – od plného nájezdu po nejkratší nouzový."""
+        pl, al, r = self.pierce_len, self.approach_len, self.arc_radius
+        return [
+            (pl, al, r),
+            (pl * 0.856, al * 0.867, r),     # zkrácená varianta ze vzorku (4.88 + 0.26)
+            (pl * 0.65, al, r),
+            (pl * 0.4, al, r),
+            (max(pl * 0.2, 0.5), min(al, 0.2), r * 0.6),
+            (0.4, 0.2, r * 0.5),
+        ]
+
+
+@dataclass(frozen=True)
+class PlanConfig:
+    start_x: float = 0.0             # odkud hlava startuje (souřadnice tabule)
+    start_y: float = 0.0
+    nearest_contours: int = 10       # kolik nejbližších kontur se vyhodnotí s ohledem na kolize
+    candidates_per_contour: int = 2  # kolik nejbližších startů kontury se vyhodnotí
+    route_clearance: float = 3.0     # odstup objížďky kolem vyříznutých děr [mm]
+    cross_eps: float = 0.2           # přejezd přes vyříznutou plochu kratší než 0,2 mm se toleruje
+    route_max_depth: int = 6
+
+
+@dataclass(frozen=True)
+class Settings:
+    sheet: SheetConfig = field(default_factory=SheetConfig)
+    tech: TechConfig = field(default_factory=TechConfig)
+    lead: LeadConfig = field(default_factory=LeadConfig)
+    plan: PlanConfig = field(default_factory=PlanConfig)
+    join_tol: float = 0.01           # tolerance spojování koncových bodů v DXF [mm]
+    sample_tol: float = 0.01         # chordální tolerance vzorkování oblouků [mm]
+    repeats: int = 1                 # počet opakování programu (SollAnzahl)
+    quantity: int = 1                # počet kusů (kopií dílu) na jedné tabuli
+    part_gap: float = 10.0           # mezera mezi kopiemi dílu [mm]
+    program_suffix: str = "_1"
+
+    @property
+    def tech_matched(self) -> bool:
+        """Technologická tabulka (LTT_STAMM) ve šabloně platí jen pro 5 mm St37-50."""
+        return abs(self.sheet.thickness - REF_THICKNESS) < 1e-9 and self.sheet.material == "St37-50"
+
+    def with_overrides(self, o: Dict[str, Any]) -> "Settings":
+        """Přepíše vybrané hodnoty z API (None se ignoruje).
+
+        Zadaná tloušťka přepočítá všechny výchozí hodnoty (``thickness_rules``);
+        výslovně zadané hodnoty mají vždy přednost před přepočtem.
+        """
+        o = {k: v for k, v in o.items() if v is not None}
+        rules: Dict[str, float] = thickness_rules(float(o["thickness"])) if "thickness" in o else {}
+        m: Dict[str, Any] = {**rules, **o}
+        lead_keys = {"overcut", "out_arc_radius", "pierce_len", "arc_radius", "approach_len",
+                     "pierce_clearance", "line_clearance", "min_segment_len"}
+        sheet_keys = {"margin", "thickness"}
+        plan_keys = {"start_x", "start_y", "route_clearance"}
+        sheet_over = {k: float(v) for k, v in m.items() if k in sheet_keys}
+        if "sheet_x" in m:
+            sheet_over["x"] = float(m["sheet_x"])
+        if "sheet_y" in m:
+            sheet_over["y"] = float(m["sheet_y"])
+        qty = int(m.get("quantity", self.quantity))
+        if not (1 <= qty <= MAX_QUANTITY):
+            raise ValueError(f"Počet kusů musí být 1–{MAX_QUANTITY}.")
+        return replace(
+            self,
+            lead=replace(self.lead, **{k: v for k, v in m.items() if k in lead_keys}),
+            sheet=replace(self.sheet, **sheet_over),
+            plan=replace(self.plan, **{k: v for k, v in m.items() if k in plan_keys}),
+            join_tol=m.get("join_tol", self.join_tol),
+            quantity=qty,
+            part_gap=float(m.get("part_gap", self.part_gap)),
+        )
+
+
+DEFAULT_SETTINGS = Settings()
