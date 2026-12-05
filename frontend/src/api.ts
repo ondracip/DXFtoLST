@@ -1,4 +1,4 @@
-import type { ConvertParams, ConvertResponse, LeadDefaults } from "./types";
+import type { CheckResult, ConvertParams, ConvertResponse, LeadDefaults } from "./types";
 
 const API_BASE: string = import.meta.env.VITE_API_BASE ?? "";
 
@@ -35,6 +35,15 @@ export async function convertDxf(
   const res = await fetch(`${API_BASE}/api/convert`, { method: "POST", body: form, signal });
   if (!res.ok) throw new ApiError(res.status, await errorMessage(res));
   return (await res.json()) as ConvertResponse;
+}
+
+export async function checkDxf(file: File, params: ConvertParams, signal?: AbortSignal): Promise<CheckResult> {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("params", JSON.stringify(params));
+  const res = await fetch(`${API_BASE}/api/check`, { method: "POST", body: form, signal });
+  if (!res.ok) throw new ApiError(res.status, await errorMessage(res));
+  return (await res.json()) as CheckResult;
 }
 
 export async function fetchLeadDefaults(thickness: number, signal?: AbortSignal): Promise<LeadDefaults> {

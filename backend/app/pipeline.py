@@ -80,11 +80,7 @@ def convert_dxf(
         raise ConversionError(str(exc)) from exc
     warnings: List[str] = []
     if not cfg.tech_matched:
-        warnings.append(
-            f"Tloušťka {cfg.sheet.thickness:g} mm: technologická tabulka ({cfg.tech.table}), řezná rychlost "
-            "a časy v LST jsou ze vzorku 5 mm St37-50 – NEODPOVÍDAJÍ této tloušťce. Nájezdy, výjezdy a odstupy "
-            "jsou dopočtené orientačně. Před použitím na stroji doplňte správnou technologii v TruTops."
-        )
+        warnings.append(cfg.tech_note())
 
     try:
         dxf = read_dxf(content)
@@ -137,6 +133,7 @@ def convert_dxf(
         "crossing_moves": sum(1 for o in plan.operations if o.lifted),
         "program": meta.program_name,
         "copies": plan.copies,
+        "order_gain_mm": round(plan.order_gain_mm, 1),
         "contours_per_part": plan.n_contours // plan.copies,
         "thickness_mm": cfg.sheet.thickness,
         "sheet_x_mm": cfg.sheet.x,

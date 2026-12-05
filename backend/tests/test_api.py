@@ -75,3 +75,20 @@ def test_new_params_validated() -> None:
     for bad in ('{"quantity": 0}', '{"thickness": 100}', '{"sheet_x": 5}'):
         r = client.post("/api/convert", files={"file": ("x.dxf", b"x")}, data={"params": bad})
         assert r.status_code == 422
+
+
+def test_check_endpoint_reports_open_chain():
+    import json
+
+    pytest = __import__("pytest")
+    pytest.importorskip("fastapi")
+    pytest.importorskip("ezdxf")
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    dxf = "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n100\n21\n0\n0\nLINE\n8\n0\n10\n100\n20\n0\n11\n100\n21\n50\n0\nENDSEC\n0\nEOF\n"
+    r = TestClient(app).post("/api/check", files={"file": ("a.dxf", dxf.encode())}, data={"params": json.dumps({})})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["counts"]["open"] == 1 and not body["ok"]

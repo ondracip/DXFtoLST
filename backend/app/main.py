@@ -16,6 +16,8 @@ from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .config import DEFAULT_SETTINGS, MAX_QUANTITY, MAX_THICKNESS, MIN_THICKNESS, thickness_rules
+from .profiles import known_thicknesses
+from .check import check_dxf
 from .pipeline import ConversionError, ConvertResult, convert_dxf
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
@@ -46,12 +48,13 @@ class ConvertParams(BaseModel):
     sheet_y: Optional[float] = Field(None, ge=100, le=10000)
     part_gap: Optional[float] = Field(None, ge=0, le=500)
     join_tol: Optional[float] = Field(None, gt=0, le=1)
+    optimize_order: Optional[bool] = None
 
     def overrides(self) -> Dict[str, Any]:
         return self.model_dump(exclude_none=True)
 
 
-async def _run(file: UploadFile, params: str) -> ConvertResult:
+async def _read(file: UploadFile, params: str):
     try:
         overrides = ConvertParams(**json.loads(params or "{}")).overrides()
     except (json.JSONDecodeError, ValidationError, TypeError) as exc:
@@ -62,8 +65,23 @@ async def _run(file: UploadFile, params: str) -> ConvertResult:
         raise HTTPException(status_code=413, detail="Soubor je příliš velký (limit 25 MB).")
     if not content:
         raise HTTPException(status_code=422, detail="Soubor je prázdný.")
+    return content, overrides
+
+
+async def _run(file: UploadFile, params: str) -> ConvertResult:
+    content, overrides = await _read(file, params)
     try:
         return await run_in_threadpool(convert_dxf, content, file.filename or "part.dxf", overrides)
+    except ConversionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/check")
+async def check(file: UploadFile = File(...), params: str = Form("{}")) -> Dict[str, Any]:
+    """Kontrola DXF před převodem: otevřené kontury, duplicity, velikost vůči tabuli + kresba k obarvení."""
+    content, overrides = await _read(file, params)
+    try:
+        return await run_in_threadpool(check_dxf, content, overrides)
     except ConversionError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -80,8 +98,15 @@ def lead_defaults(thickness: float = 5.0) -> Dict[str, Any]:
         rules = thickness_rules(thickness)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    matched = abs(thickness - DEFAULT_SETTINGS.sheet.thickness) < 1e-9
-    return {"thickness": thickness, "values": rules, "tech_matched": matched}
+    cfg = DEFAULT_SETTINGS.with_overrides({"thickness": thickness})
+    return {
+        "thickness": thickness,
+        "values": rules,
+        "tech_matched": cfg.tech_matched,
+        "note": cfg.tech_note(),
+        "table": cfg.tech.table,
+        "known_thicknesses": known_thicknesses(),
+    }
 
 
 @app.post("/api/convert")

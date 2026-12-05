@@ -52,6 +52,7 @@ class Plan:
     part_area: float              # čistá plocha dílu [mm²]
     centroid: Point               # těžiště dílu v souřadnicích tabule
     warnings: List[str] = field(default_factory=list)
+    order_gain_mm: float = 0.0    # o kolik mm se optimalizací pořadí zkrátily přejezdy
     placements: List[Point] = field(default_factory=list)   # levý spodní roh každého kusu (prázdné = 1 kus v part_x/y)
 
     @property

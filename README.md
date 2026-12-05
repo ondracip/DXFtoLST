@@ -62,16 +62,28 @@ cd backend && pip install -r requirements-dev.txt && pytest
 
 ## Tloušťka materiálu a počet kusů
 
-- **Tloušťka** (0,5–25 mm): z ní se dopočtou nájezd (propal, přísun, poloměr), výjezd (poloměr, přesah), odstup
+- **Tloušťka** (0,5–30 mm): z ní se vybere technologický profil (tabulka LTT_STAMM, řezná rychlost, LEAD_IN, tolerance) – viz `docs/tech-profiles.md` – a dopočtou se nájezd (propal, přísun, poloměr), výjezd (poloměr, přesah), odstup
   propalu od kontur, odsazení od okraje a mezera mezi kusy – pravidla jsou ve funkci `thickness_rules` v `config.py`.
-  Pro 5 mm dávají přesně hodnoty ze vzorku; pro ostatní tloušťky jde o **orientační škálování** (ověřeno je jen 5 mm).
+  Propal, přísun a poloměr jsou změřené z vašich programů (2, 4, 5, 8 mm); přesah a odstupy jsou odhad.
   Každou hodnotu lze ve formuláři přepsat (prázdné pole = automaticky).
-- **Technologie**: tabulka LTT_STAMM, rychlosti a časy ve šabloně jsou jen pro 5 mm St37-50. Pro jinou tloušťku
-  aplikace zobrazí varování a stažení LST vyžaduje potvrzení; do LST se zapíše tloušťka a rozměr tabule,
-  technologii je nutné doplnit v TruTops.
+- **Technologie**: profily existují pro 2, 3, 4, 5, 6, 8, 10, 12, 15, 16, 20, 25, 30 mm (St37). Do LST se vždy vloží
+  správná tabulka. NC dráhy se generují pro 2–5 mm (SprintLine) a 6–8 mm (průjezd ABDAMPFEN + SprintLine).
+  U 10–30 mm (kyslík) používá TruTops jiný postup (ABDAMPFEN + EINST) – aplikace upozorní a stažení vyžaduje potvrzení. Mezilehlá tloušťka dostane
+  technologii nejbližšího profilu s upozorněním.
 - **Počet kusů** = kopie dílu v mřížce na jedné tabuli (řádky zleva doprava, odspodu). Každý kus je vlastní podprogram
   `SPk`, `HP` je vypálí postupně jako ve vzorku. Nevejdou-li se, převod skončí chybou s maximálním počtem.
   Tabuli (X, Y) a mezeru lze zadat. Přejezdy mezi kusy se plánují mimo už vyříznuté kusy.
+
+## Kontrola DXF, pořadí řezání, mobil
+
+- **Kontrola DXF** (`POST /api/check`): hned po nahrání se v náhledu červeně ukážou otevřené řetězce (kroužky = konce mezery),
+  duplicitní čáry a díl větší než tabule; po změně tabule / počtu kusů se kontrola obnoví.
+- **Optimalizace pořadí** (`app/ordering.py`): po hladovém „nejbližší další“ se pořadí v každém dílu vylepšuje přesuny úseků
+  (Or-opt) a přepínáním varianty startu; díry zůstávají před obrysem. Výsledek se přijme jen tehdy, když je
+  skutečná délka přejezdů (včetně objížděk) kratší. Vypnutí: zaškrtávátko ve formuláři / `optimize_order=false`.
+  Časový limit celé optimalizace `PlanConfig.opt_time_s` (3 s).
+- **Mobil / PWA**: manifest + service worker + ikony; na telefonu „Přidat na plochu“ (Chrome: Instalovat aplikaci,
+  Safari: Sdílet → Přidat na plochu). Funguje jen přes HTTPS (např. Render). Převod vždy potřebuje server.
 
 ## Kde jsou „hardcodované“ hodnoty
 

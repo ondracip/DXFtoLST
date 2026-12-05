@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent } from "react";
-import { ApiError, convertDxf, downloadLst, fetchLeadDefaults } from "../api";
-import type { ConvertParams, ConvertResponse } from "../types";
+import { ApiError, checkDxf, convertDxf, downloadLst, fetchLeadDefaults } from "../api";
+import type { CheckIssue, CheckResult, ConvertParams, ConvertResponse } from "../types";
 
 const MAX_BYTES = 25 * 1024 * 1024; // shodně s backendem
 
@@ -24,6 +24,7 @@ interface FormState {
   out_arc_radius: string;
   margin: string;
   part_gap: string;
+  optimize_order: boolean;
 }
 
 const DEFAULTS: FormState = {
@@ -38,6 +39,7 @@ const DEFAULTS: FormState = {
   out_arc_radius: "",
   margin: "",
   part_gap: "",
+  optimize_order: true,
 };
 
 const num = (s: string): number | undefined => {
@@ -58,6 +60,7 @@ function toParams(f: FormState): ConvertParams {
     out_arc_radius: num(f.out_arc_radius),
     margin: num(f.margin),
     part_gap: num(f.part_gap),
+    optimize_order: f.optimize_order,
   };
 }
 
@@ -69,16 +72,20 @@ function fmtMin(min: number): string {
 interface Props {
   /** Předá výsledek (nebo null při novém souboru / chybě) komponentě s náhledem dráhy. */
   onResult: (result: ConvertResponse | null) => void;
+  /** Předá výsledek kontroly DXF (nebo null) – náhled ho vykreslí červeně. */
+  onCheck: (check: CheckResult | null) => void;
 }
 
-export default function DxfConverter({ onResult }: Props) {
+export default function DxfConverter({ onResult, onCheck }: Props) {
   const [file, setFile] = useState<File | null>(null);
   const [form, setForm] = useState<FormState>(DEFAULTS);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const [dragOver, setDragOver] = useState(false);
   const [auto, setAuto] = useState<Record<string, number>>({});
-  const [techMatched, setTechMatched] = useState(true);
+  const [techNote, setTechNote] = useState("");
+  const [known, setKnown] = useState<number[]>([]);
   const [confirmed, setConfirmed] = useState(false);
+  const [issues, setIssues] = useState<CheckIssue[]>([]);
   const abortRef = useRef<AbortController | null>(null);
 
   // automatické hodnoty pro zadanou tloušťku (zobrazí se jako šedý návrh v prázdných polích)
@@ -90,7 +97,8 @@ export default function DxfConverter({ onResult }: Props) {
       fetchLeadDefaults(t, ac.signal)
         .then((d) => {
           setAuto(d.values);
-          setTechMatched(d.tech_matched);
+          setTechNote(d.note);
+          setKnown(d.known_thicknesses);
         })
         .catch(() => {
           /* neplatná tloušťka / server neběží – chybu ukáže až převod */
@@ -102,11 +110,39 @@ export default function DxfConverter({ onResult }: Props) {
     };
   }, [form.thickness]);
 
+  // kontrola DXF hned po výběru souboru a po změně tabule / počtu kusů / odsazení
+  useEffect(() => {
+    if (!file) {
+      setIssues([]);
+      onCheck(null);
+      return;
+    }
+    const ac = new AbortController();
+    const id = window.setTimeout(() => {
+      checkDxf(file, toParams(form), ac.signal)
+        .then((c) => {
+          setIssues(c.issues);
+          onCheck(c);
+        })
+        .catch((err) => {
+          if (ac.signal.aborted) return;
+          setIssues([{ level: "error", code: "check", text: err instanceof ApiError ? err.message : "Kontrolu DXF se nepodařilo provést." }]);
+          onCheck(null);
+        });
+    }, 400);
+    return () => {
+      window.clearTimeout(id);
+      ac.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [file, form.thickness, form.quantity, form.sheet_x, form.sheet_y, form.margin, form.part_gap]);
+
   const pickFile = useCallback(
     (f: File | undefined) => {
       if (!f) return;
       abortRef.current?.abort();
       onResult(null);
+      onCheck(null);
       setFile(null);
       if (!/\.dxf$/i.test(f.name)) {
         setStatus({ kind: "error", message: "Vyberte soubor ve formátu DXF (.dxf)." });
@@ -119,7 +155,7 @@ export default function DxfConverter({ onResult }: Props) {
       setFile(f);
       setStatus({ kind: "idle" });
     },
-    [onResult],
+    [onResult, onCheck],
   );
 
   const onInput = (e: ChangeEvent<HTMLInputElement>) => {
@@ -153,13 +189,14 @@ export default function DxfConverter({ onResult }: Props) {
     }
   }, [file, form, onResult]);
 
-  const field = (key: keyof FormState, label: string, unit: string, opts?: { auto?: boolean; wide?: boolean }) => (
+  const field = (key: keyof FormState, label: string, unit: string, opts?: { auto?: boolean; wide?: boolean; list?: string }) => (
     <label className="flex flex-col gap-1 text-sm">
       <span className="text-slate-600 dark:text-slate-300">{label}</span>
       <span className="flex items-center gap-2">
         <input
           type="text"
           inputMode="decimal"
+          list={opts?.list}
           value={form[key]}
           placeholder={opts?.auto && auto[key] !== undefined ? `${auto[key]} (auto)` : undefined}
           onChange={(e) => setForm({ ...form, [key]: e.target.value })}
@@ -199,19 +236,51 @@ export default function DxfConverter({ onResult }: Props) {
 
       <fieldset className="flex flex-wrap gap-5" disabled={loading}>
         <legend className="mb-2 text-sm font-semibold">Materiál a tabule</legend>
-        {field("thickness", "Tloušťka materiálu", "mm")}
+        {field("thickness", "Tloušťka materiálu", "mm", { list: "known-thickness" })}
+        <datalist id="known-thickness">
+          {known.map((k) => (
+            <option key={k} value={String(k)} />
+          ))}
+        </datalist>
         {field("quantity", "Počet kusů na tabuli", "ks")}
         {field("sheet_x", "Tabule – délka X", "mm", { wide: true })}
         {field("sheet_y", "Tabule – šířka Y", "mm", { wide: true })}
       </fieldset>
 
-      {!techMatched && (
+      {techNote !== "" && (
         <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900
                       dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
-          Technologická tabulka a rychlosti v LST jsou ze vzorku pro 5 mm St37-50. Pro tuto tloušťku se nájezdy,
-          výjezdy a odstupy dopočítají orientačně – technologii je nutné doplnit v TruTops.
+          {techNote}
         </p>
       )}
+
+      {issues.length > 0 && (
+        <ul aria-label="Kontrola DXF" className="flex flex-col gap-1 text-sm">
+          {issues.map((i, k) => (
+            <li
+              key={k}
+              className={`rounded-lg border px-3 py-2 ${
+                i.level === "error"
+                  ? "border-red-300 bg-red-50 text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
+                  : i.level === "warn"
+                    ? "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200"
+                    : "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200"
+              }`}
+            >
+              {i.text}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={form.optimize_order}
+          onChange={(e) => setForm({ ...form, optimize_order: e.target.checked })}
+        />
+        Optimalizovat pořadí řezání (kratší přejezdy)
+      </label>
 
       <fieldset disabled={loading}>
         <legend className="mb-2 text-sm font-semibold">
@@ -270,7 +339,7 @@ function Result({
     ["Materiál", `${s.thickness_mm} mm, tabule ${s.sheet_x_mm} × ${s.sheet_y_mm} mm`],
     ["Rozměr dílu", `${s.part_w_mm} × ${s.part_h_mm} mm`],
     ["Délka řezu", `${(s.cut_length_mm / 1000).toFixed(2)} m`],
-    ["Přejezdy", `${(s.rapid_length_mm / 1000).toFixed(2)} m`],
+    ["Přejezdy", `${(s.rapid_length_mm / 1000).toFixed(2)} m` + (s.order_gain_mm > 0 ? ` (−${(s.order_gain_mm / 1000).toFixed(2)} m optimalizací)` : "")],
     ["Odhad času", fmtMin(s.est_time_min)],
     ["Program", s.program],
   ];
@@ -299,8 +368,8 @@ function Result({
                           text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
           <input type="checkbox" checked={confirmed} onChange={(e) => onConfirm(e.target.checked)} className="mt-1" />
           <span>
-            Rozumím, že technologie (tabulka, rychlosti, časy) v LST neodpovídá tloušťce {s.thickness_mm} mm
-            a doplním ji v TruTops před pálením.
+            Rozumím, že NC program pro {s.thickness_mm} mm neodpovídá postupu TruTops (viz upozornění výše)
+            a před pálením ho překontroluji v TruTops.
           </span>
         </label>
       )}

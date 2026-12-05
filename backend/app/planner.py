@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import heapq
 import math
+import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -39,6 +40,7 @@ from .leadin import (
 )
 from .layout import grid_offsets
 from .models import Operation, Plan
+from .ordering import Item, Option, is_valid, optimize
 from .topology import Node, build_topology
 
 _COVER_EPS = 0.05        # tolerance polygonizace oblouků při testu "leží v odpadu" [mm]
@@ -218,6 +220,14 @@ class Router:
         self.outer.append(node.kind == "outer")
         self.tree = STRtree(self.zones)
 
+    def snapshot(self) -> int:
+        return len(self.zones)
+
+    def restore(self, n: int) -> None:
+        """Vrátí stav evidence vyříznutých ploch na stav při ``snapshot()``."""
+        del self.zones[n:], self.cores[n:], self.outer[n:]
+        self.tree = STRtree(self.zones) if self.zones else None
+
     def _zone(self, i: int, ends: List[ShPoint]) -> BaseGeometry:
         """Zóna i-té vyříznuté plochy pro přejezd s koncovými body ``ends``.
 
@@ -355,16 +365,71 @@ class _Planner:
             part=part,
         )
 
+    # ---------------------------------------------------------------- sestavení pořadí
+    def _play(self, cur: Point, seq: List[Tuple[int, Candidate]], part: int):
+        """Přehraje dané pořadí (s routerem) → ([(operace, kandidát)], cena přejezdů)."""
+        res: List[Tuple[Operation, Candidate]] = []
+        cost = 0.0
+        for i, cand in seq:
+            path, lifted = self.router.route(cur, cand.lead.pierce)
+            op = self._operation(0, self.nodes[i], cand, path, lifted, part)
+            cost += path_length(path) + _VARIANT_PENALTY * cand.variant + (_LIFT_PENALTY if lifted else 0.0)
+            self.router.add_cut(self.nodes[i])
+            res.append((op, cand))
+            cur = op.end
+        return res, cost
+
+    def _greedy_cluster(self, cur: Point, ids: List[int], part: int):
+        todo = set(ids)
+        done: Set[int] = set()
+        res: List[Tuple[Operation, Candidate]] = []
+        cost = 0.0
+        while todo:
+            ready = [i for i in todo if all(ch in done for ch in self.nodes[i].children)]
+            c, i, cand, path, lifted = self._best_option(cur, ready)
+            op = self._operation(0, self.nodes[i], cand, path, lifted, part)
+            self.router.add_cut(self.nodes[i])
+            res.append((op, cand))
+            cost += c
+            done.add(i)
+            todo.discard(i)
+            cur = op.end
+        return res, cost
+
+    def _improve(self, cur: Point, ids: List[int], part: int, greedy, cost_g: float, budget: float):
+        """Zkusí pořadí zlepšit lokálním hledáním; přijme se jen když je skutečná cena přejezdů nižší."""
+        items: Dict[int, Item] = {}
+        for i in ids:
+            opts = tuple(
+                Option(c.lead.pierce, self.nodes[i].contour.segs[c.k].point_at(c.t), _VARIANT_PENALTY * c.variant)
+                for c in self.cands[i]
+            )
+            items[i] = Item(i, opts, tuple(self.nodes[i].children))
+        index = {i: {id(c): k for k, c in enumerate(self.cands[i])} for i in ids}
+        seq0 = [(op.contour_id, index[op.contour_id][id(c)]) for op, c in greedy]
+        if not is_valid(items, seq0):
+            return None
+        seq1 = optimize(cur, items, seq0, time_limit_s=budget)
+        if seq1 == seq0:
+            return None
+        res, cost = self._play(cur, [(i, self.cands[i][o]) for i, o in seq1], part)
+        if cost < cost_g - 1e-6:
+            return res, cost
+        return None
+
     # ---------------------------------------------------------------- hlavní smyčka
     def run(self) -> List[Operation]:
         ops: List[Operation] = []
-        done: Set[int] = set()
         cur: Point = (self.cfg.plan.start_x, self.cfg.plan.start_y)
         clusters = {r: self._subtree(r) for r in self.roots}
         by_part: Dict[int, Set[int]] = {}
         for r in self.roots:
             by_part.setdefault(self.part_of[r], set()).add(r)
         parts_left = set(by_part)
+        pc = self.cfg.plan
+        deadline = time.monotonic() + pc.opt_time_s
+        clusters_left = len(self.roots)
+        self.order_gain = 0.0
         while parts_left:
             # další kus = ten s nejbližším možným prvním propalem; kus se vypálí celý (jeden podprogram SPk)
             part = min(parts_left, key=lambda k: min(self._entry_distance(cur, clusters[r]) for r in by_part[k]))
@@ -373,22 +438,30 @@ class _Planner:
             while left:
                 root = min(left, key=lambda r: self._entry_distance(cur, clusters[r]))
                 left.discard(root)
-                todo = set(clusters[root])
-                while todo:
-                    ready = [i for i in todo if all(ch in done for ch in self.nodes[i].children)]
-                    _, i, cand, path, lifted = self._best_option(cur, ready)
-                    node = self.nodes[i]
-                    op = self._operation(len(ops) + 1, node, cand, path, lifted, part)
-                    if lifted and ops:
-                        self.warnings.append(
-                            f"Přejezd před konturou č. {op.number} nelze vést mimo vyříznuté plochy – "
-                            "hlava přejíždí nad vyříznutým místem (zkontrolujte / zvedněte hlavu)."
-                        )
+                snap = self.router.snapshot()
+                res, cost = self._greedy_cluster(cur, clusters[root], part)
+                if pc.optimize_order and len(res) >= 3:
+                    budget = max(0.0, deadline - time.monotonic()) / max(1, clusters_left)
+                    self.router.restore(snap)
+                    better = self._improve(cur, clusters[root], part, res, cost, budget)
+                    if better is not None:
+                        self.order_gain += cost - better[1]
+                        res = better[0]
+                    else:
+                        self.router.restore(snap)
+                        for op, _c in res:                 # zachovat hladový výsledek, jen obnovit stav routeru
+                            self.router.add_cut(self.nodes[op.contour_id])
+                clusters_left -= 1
+                for op, _c in res:
                     ops.append(op)
-                    self.router.add_cut(node)
-                    done.add(i)
-                    todo.discard(i)
-                    cur = op.end
+                cur = res[-1][0].end
+        for k, op in enumerate(ops, 1):
+            op.number = k
+            if op.lifted and k > 1:
+                self.warnings.append(
+                    f"Přejezd před konturou č. {k} nelze vést mimo vyříznuté plochy – "
+                    "hlava přejíždí nad vyříznutým místem (zkontrolujte / zvedněte hlavu)."
+                )
         return ops
 
 
@@ -445,7 +518,8 @@ def plan_cutting(contours: List[Contour], settings: Settings) -> Plan:
         )
 
     sheet_inner = box(sh.edge_clearance, sh.edge_clearance, sh.x - sh.edge_clearance, sh.y - sh.edge_clearance)
-    ops = _Planner(nodes, settings, sheet_inner, warnings, part_of).run()
+    planner = _Planner(nodes, settings, sheet_inner, warnings, part_of)
+    ops = planner.run()
 
     # plocha a těžiště jednoho dílu (obrysy +, díry −)
     area = cx = cy = 0.0
@@ -469,4 +543,5 @@ def plan_cutting(contours: List[Contour], settings: Settings) -> Plan:
         centroid=centroid,
         warnings=warnings,
         placements=[(pminx + dx, pminy + dy) for dx, dy in offsets] if qty > 1 else [],
+        order_gain_mm=planner.order_gain,
     )

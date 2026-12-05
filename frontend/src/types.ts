@@ -40,6 +40,7 @@ export interface Stats {
   program: string;
   copies: number;
   contours_per_part: number;
+  order_gain_mm: number;          // o kolik mm optimalizace pořadí zkrátila přejezdy
   thickness_mm: number;
   sheet_x_mm: number;
   sheet_y_mm: number;
@@ -68,6 +69,7 @@ export interface ConvertParams {
   approach_len?: number;
   arc_radius?: number;
   margin?: number;
+  optimize_order?: boolean;
 }
 
 /** Odpověď GET /api/lead-defaults: automatické hodnoty pro danou tloušťku. */
@@ -75,4 +77,27 @@ export interface LeadDefaults {
   thickness: number;
   values: Record<string, number>;
   tech_matched: boolean;
+  note: string;                   // vysvětlení, proč technologie neodpovídá (prázdné = odpovídá)
+  table: string;                  // technologická tabulka použitá pro tuto tloušťku
+  known_thicknesses: number[];    // tloušťky s profilem vytěženým z programů LST
+}
+
+export interface CheckIssue {
+  level: "ok" | "warn" | "error";
+  code: string;
+  text: string;
+}
+
+/** Odpověď POST /api/check (backend/app/check.py); kresba je v souřadnicích DXF. */
+export interface CheckResult {
+  ok: boolean;
+  issues: CheckIssue[];
+  counts: { contours: number; open: number; duplicates: number };
+  ok_paths: Pt[][];
+  open_paths: Pt[][];
+  dup_paths: Pt[][];
+  gaps: Pt[];
+  bbox: [number, number, number, number] | null;
+  oversize: boolean;
+  sheet: { x: number; y: number; margin: number };
 }

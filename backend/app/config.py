@@ -10,10 +10,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Tuple
 
+from .profiles import interpolated_lead, known_thicknesses, profile_for
+
 
 REF_THICKNESS = 5.0        # jediná tloušťka, pro kterou je technologie ověřená vzorkem LST
 MIN_THICKNESS = 0.5
-MAX_THICKNESS = 25.0
+MAX_THICKNESS = 30.0
 MAX_QUANTITY = 500
 
 
@@ -24,20 +26,19 @@ def _r(v: float, nd: int = 2) -> float:
 def thickness_rules(t: float) -> Dict[str, float]:
     """Výchozí nájezdy / výjezdy / odstupy podle tloušťky materiálu [mm].
 
-    Pro 5 mm dávají přesně hodnoty ze vzorku LST (propal 5,7 + 0,3, R0,8, přesah 1,0).
-    Ostatní tloušťky jsou ŠKÁLOVÁNÍ těchto hodnot (inženýrský odhad, ve vzorku ověřeno jen 5 mm):
-    delší propal i větší poloměry u silnějšího plechu, větší odstupy mezi díly.
-    Každou hodnotu lze v aplikaci ručně přepsat.
+    Propal, přísun a poloměry jsou změřené z NC vašich programů (2, 4, 5, 8 mm; mezi nimi lineární
+    interpolace), pro 5 mm přesně ze vzorku (5,7 + 0,3, R0,8). Přesah a odstupy jsou odhad
+    (škálování s tloušťkou) – v NC programech je nešlo spolehlivě změřit. Každou hodnotu lze přepsat.
     """
     if not (MIN_THICKNESS <= t <= MAX_THICKNESS):
         raise ValueError(f"Tloušťka materiálu musí být {MIN_THICKNESS:g}–{MAX_THICKNESS:g} mm.")
-    radius = _r(min(max(0.16 * t, 0.5), 2.5))
+    measured = interpolated_lead(t)      # nájezd změřený z NC vašich programů (2, 4, 5, 8 mm); mezi nimi lineárně
     return {
-        "pierce_len": _r(max(3.0, 1.14 * t)),
-        "approach_len": _r(max(0.2, 0.06 * t)),
-        "arc_radius": radius,
+        "pierce_len": measured["pierce_len"],
+        "approach_len": measured["approach_len"],
+        "arc_radius": measured["arc_radius"],
         "overcut": _r(max(0.5, 0.2 * t)),
-        "out_arc_radius": radius,
+        "out_arc_radius": measured["out_arc_radius"],
         "pierce_clearance": _r(max(1.5, 0.4 * t)),
         "line_clearance": _r(max(0.25, 0.05 * t)),
         "min_segment_len": _r(max(4.0, 0.8 * t)),
@@ -62,7 +63,12 @@ class SheetConfig:
 @dataclass(frozen=True)
 class TechConfig:
     table: str = "ST050MD0-N2S0-30-2"   # název technologické tabulky (LTT_STAMM)
+    profile_thickness: float = 5.0      # tloušťka profilu z profiles.json, ze kterého tabulka pochází
+    # postup: sprint (2–5 mm, N2) | evap_sprint (6–8 mm, O2: předchozí průjezd ABDAMPFEN + SprintLine)
+    #         | evap_einst (10–30 mm, O2: ABDAMPFEN + EINST/SCHN; negeneruje se)
+    process: str = "sprint"
     cut_speed_mpm: float = 4.7          # SCHN-GR-N rychlost [m/min] z LTT_STAMM
+    evap_speed_mpm: float = 15.0        # ABDA rychlost průjezdu odpaření [m/min] (jen postup evap_*)
     overhead_s_per_contour: float = 1.05  # propal + zrychlení; kalibrováno na vzorek (6,95 min / 162 kontur)
     rapid_speed_mpm: float = 141.0      # F141000
     gas_l_per_s: float = 19.14          # kalibrováno na CONSUMPTION_TIMES ve vzorku
@@ -71,6 +77,8 @@ class TechConfig:
     cut_cmd: str = 'TC_LASER_ON(11,"{table}",0,100);LTT2'
     comp_cmd: str = "TC_LASERCORR_ON(T_LEFT)"
     off_cmd: str = "TC_LASER_OFF(3);SprintLine_ENDE"
+    abd_cmd: str = 'TC_LASER_ON(11,"{table}",0,400);ABDAMPFEN_SprintLine'   # odpaření okují před řezem (6–8 mm)
+    abd_off_cmd: str = "TC_LASER_OFF(3);ABDAMPFEN-ENDE_SprintLine"
 
 
 @dataclass(frozen=True)
@@ -116,6 +124,8 @@ class PlanConfig:
     route_clearance: float = 3.0     # odstup objížďky kolem vyříznutých děr [mm]
     cross_eps: float = 0.2           # přejezd přes vyříznutou plochu kratší než 0,2 mm se toleruje
     route_max_depth: int = 6
+    optimize_order: bool = True      # lokální hledání lepšího pořadí kontur
+    opt_time_s: float = 3.0          # časový limit optimalizace pořadí (celý program) [s]
 
 
 @dataclass(frozen=True)
@@ -133,8 +143,33 @@ class Settings:
 
     @property
     def tech_matched(self) -> bool:
-        """Technologická tabulka (LTT_STAMM) ve šabloně platí jen pro 5 mm St37-50."""
-        return abs(self.sheet.thickness - REF_THICKNESS) < 1e-9 and self.sheet.material == "St37-50"
+        """Technologie v LST odpovídá zadané tloušťce: známý profil (2–8 mm) a postup, který se generuje.
+
+        Silnější plech (10–30 mm, kyslík) má v TruTops jiný postup (ABDAMPFEN + EINST/SCHN) – tabulka
+        se do LST vloží správná, ale NC program se zatím generuje postupem pro tenký plech.
+        """
+        return abs(self.sheet.thickness - self.tech.profile_thickness) < 1e-9 and self.tech.process in (
+            "sprint", "evap_sprint")
+
+    def tech_note(self) -> str:
+        """Text varování, když technologie v LST neodpovídá zadané tloušťce (prázdný řetězec = vše sedí)."""
+        if self.tech_matched:
+            return ""
+        t = self.sheet.thickness
+        prof, exact = profile_for(t)
+        if exact:
+            return (
+                f"Tloušťka {t:g} mm ({prof.gas}, {prof.power_w // 1000} kW): TruTops u ní používá jiný postup nájezdu "
+                "(odpaření ABDAMPFEN + propal EINST/SCHN). Do LST se vkládá správná technologická tabulka "
+                f"{prof.table}, ale dráhy NC se generují postupem pro tenký plech – program nelze použít "
+                "bez překontrolování a úpravy v TruTops."
+            )
+        known = ", ".join(f"{k:g}" for k in known_thicknesses())
+        return (
+            f"Tloušťka {t:g} mm nemá v databázi profil (známé tloušťky: {known} mm). Použita technologie "
+            f"nejbližší tloušťky {prof.thickness:g} mm ({prof.table}); nájezdy jsou interpolované. "
+            "Technologii je nutné doplnit v TruTops."
+        )
 
     def with_overrides(self, o: Dict[str, Any]) -> "Settings":
         """Přepíše vybrané hodnoty z API (None se ignoruje).
@@ -148,8 +183,14 @@ class Settings:
         lead_keys = {"overcut", "out_arc_radius", "pierce_len", "arc_radius", "approach_len",
                      "pierce_clearance", "line_clearance", "min_segment_len"}
         sheet_keys = {"margin", "thickness"}
-        plan_keys = {"start_x", "start_y", "route_clearance"}
+        plan_keys = {"start_x", "start_y", "route_clearance", "optimize_order"}
         sheet_over = {k: float(v) for k, v in m.items() if k in sheet_keys}
+        tech = self.tech
+        if "thickness" in m:
+            prof, _exact = profile_for(float(m["thickness"]))
+            tech = replace(tech, table=prof.table, cut_speed_mpm=prof.cut_speed_mpm, evap_speed_mpm=prof.evap_speed_mpm,
+                           profile_thickness=prof.thickness, process=prof.process)
+            sheet_over["material"] = f"St37-{int(round(float(m['thickness']) * 10))}"  # type: ignore[assignment]
         if "sheet_x" in m:
             sheet_over["x"] = float(m["sheet_x"])
         if "sheet_y" in m:
@@ -161,6 +202,7 @@ class Settings:
             self,
             lead=replace(self.lead, **{k: v for k, v in m.items() if k in lead_keys}),
             sheet=replace(self.sheet, **sheet_over),
+            tech=tech,
             plan=replace(self.plan, **{k: v for k, v in m.items() if k in plan_keys}),
             join_tol=m.get("join_tol", self.join_tol),
             quantity=qty,

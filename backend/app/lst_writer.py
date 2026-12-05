@@ -21,6 +21,7 @@ from typing import Dict, List, Optional, Tuple
 
 from .config import Settings, TechConfig
 from .geometry import Point, Seg, path_length
+from .profiles import ltt_rows, profile_for
 from .models import JobMeta, Operation, Plan
 
 TEMPLATE_DIR = Path(__file__).parent / "templates"
@@ -100,10 +101,26 @@ def emit_operation(nc: NcText, op: Operation, first: bool, tech: TechConfig, num
         for wp in op.travel[1:]:          # travel[0] = konec předchozí operace
             nc.line_to(wp)
     li = op.lead_in
+    if tech.process == "evap_sprint":
+        # 6–8 mm (O2): nejdřív celá dráha jako průjezd s odpařením okují (bez kompenzace a bez propalu),
+        # laser off, návrat na začátek nájezdu, pak teprve vlastní propal a řez (jako v programech TruTops).
+        nc.put(tech.abd_cmd.format(table=tech.table))
+        _emit_path(nc, op, with_cut_cmd=False, tech=tech)
+        nc.put(tech.abd_off_cmd)
+        nc.force_g01()
+        nc.line_to(li.segs[0].p0)
     nc.put(tech.pierce_cmd.format(table=tech.table))
     nc.put(tech.comp_cmd)
+    _emit_path(nc, op, with_cut_cmd=True, tech=tech)
+    nc.put(tech.off_cmd)
+
+
+def _emit_path(nc: NcText, op: Operation, with_cut_cmd: bool, tech: TechConfig) -> None:
+    """Nájezd + kontura + přesah + výjezd (u průjezdu ABDAMPFEN bez příkazu řezné technologie)."""
+    li = op.lead_in
     nc.line_to(li.segs[0].p1)             # propalová přímka (SprintLine)
-    nc.put(tech.cut_cmd.format(table=tech.table))
+    if with_cut_cmd:
+        nc.put(tech.cut_cmd.format(table=tech.table))
     nc.line_to(li.segs[1].p1)             # krátká přímka řezné technologie
     nc.arc_to(li.segs[2])                 # tečný nájezdový oblouk
     for s in op.contour.segs:
@@ -112,7 +129,6 @@ def emit_operation(nc: NcText, op: Operation, first: bool, tech: TechConfig, num
         nc.seg_to(s)
     if op.exit_arc is not None:           # tečný výjezd do odpadu
         nc.arc_to(op.exit_arc)
-    nc.put(tech.off_cmd)
 
 
 # ====================================================================== časy / spotřeby
@@ -123,6 +139,8 @@ def estimate_times(plan: Plan, tech: TechConfig, part: Optional[int] = None) -> 
     """
     ops = plan.operations if part is None else plan.ops_of(part)
     cut_s = sum(o.cut_length for o in ops) / (tech.cut_speed_mpm * 1000.0 / 60.0)
+    if tech.process == "evap_sprint":      # průjezd ABDAMPFEN: celá dráha znovu rychlostí odpaření + návrat
+        cut_s += sum(o.cut_length for o in ops) / (tech.evap_speed_mpm * 1000.0 / 60.0)
     rapid_s = sum(path_length(o.travel) for o in ops[1:]) / (tech.rapid_speed_mpm * 1000.0 / 60.0)
     over_s = len(ops) * tech.overhead_s_per_contour
     return {"cut_s": cut_s, "rapid_s": rapid_s, "overhead_s": over_s, "total_s": cut_s + rapid_s + over_s}
@@ -218,6 +236,8 @@ def _load(name: str) -> str:
 
 def build_context(plan: Plan, meta: JobMeta, settings: Settings, nc_bytes: int, t: Dict[str, float]) -> Dict[str, str]:
     sh = settings.sheet
+    prof, _ = profile_for(settings.tech.profile_thickness)
+    lead_row, tol = prof.lead_in_row, prof.sheet_tol
     n = plan.copies
     total_min = t["total_s"] / 60.0
     part_min = total_min / n                       # čas jednoho kusu
@@ -269,6 +289,10 @@ def build_context(plan: Plan, meta: JobMeta, settings: Settings, nc_bytes: int, 
         "MATERIAL": sh.material,
         "DENSITY3": f"{sh.density:.3f}",
         "SHEET_CODE": f"ST0M{int(round(sh.thickness * 100)):04d}----{sh.x:g}x{sh.y:g}",
+        "TABLE": settings.tech.table,
+        "LTT_ROWS": ltt_rows(settings.tech.table).rstrip("\n"),
+        "LEAD_IN_ROWS": lead_row.replace("\r\n", "\n"),
+        "SHEET_TOL": f"{tol[0]:.2f},{tol[1]:.2f},{int(tol[2])},{tol[3]:.2f},{int(tol[4])}",
         "QTY": str(n),
         "QTY_P": f"{n}P",
         "SP_RANGE": "SP1" if n == 1 else f"SP1-SP{n}",

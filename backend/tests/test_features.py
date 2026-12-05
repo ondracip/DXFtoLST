@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 import re
 from typing import Dict, List
 
@@ -28,9 +29,9 @@ def test_rules_at_5mm_equal_sample_defaults() -> None:
 
 def test_rules_monotonic_and_validated() -> None:
     a, b, c = thickness_rules(2.0), thickness_rules(5.0), thickness_rules(12.0)
-    for k in ("pierce_len", "arc_radius", "overcut", "pierce_clearance", "part_gap"):
+    for k in ("pierce_len", "overcut", "pierce_clearance", "part_gap"):
         assert a[k] <= b[k] <= c[k], k
-    for bad in (0.1, 0.0, -3.0, 40.0):
+    for bad in (0.1, 0.0, -3.0, 40.0):  # povoleno 0,5–30 mm
         with pytest.raises(ValueError):
             thickness_rules(bad)
 
@@ -124,6 +125,103 @@ def test_sheet_and_thickness_in_lst(ref: Ref, matched: Dict[int, tuple]) -> None
     s = DEFAULT_SETTINGS.with_overrides({"thickness": 8.0, "sheet_x": 3000, "sheet_y": 1250})
     data, _ = build_lst(plan, META, s)
     text = data.decode("cp1250")
-    assert "DA,'SHT-1',3000.00,1250.00,8.00,1,3000.00,1250.00,'St37-50',8.000" in text
+    assert "DA,'SHT-1',3000.00,1250.00,8.00,1,3000.00,1250.00,'St37-80',8.000" in text
     assert "ST0M0800----3000x1250" in text
     assert "ROZMERY PLECHOVE DESKY 8.00 X 3000.00 X 1250.00" in text
+
+
+# ------------------------------------------------------------------ profily z 21 programů LST
+def test_profiles_have_ltt_rows_and_unique_tables() -> None:
+    from app.profiles import all_profiles, known_thicknesses, ltt_rows
+    assert known_thicknesses() == [2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0, 16.0, 20.0, 25.0, 30.0]
+    for p in all_profiles():
+        rows = ltt_rows(p.table)
+        assert rows.startswith(f"DA,'{p.table}'")
+        assert p.table.startswith(f"ST{int(p.thickness * 10):03d}MD0")
+
+
+def test_5mm_profile_is_the_sample_defaults() -> None:
+    from app.profiles import profile_for
+    p, exact = profile_for(5.0)
+    assert exact and p.table == DEFAULT_SETTINGS.tech.table and p.cut_speed_mpm == DEFAULT_SETTINGS.tech.cut_speed_mpm
+    assert p.lead == {"pierce_len": 5.7, "approach_len": 0.3, "arc_radius": 0.8, "out_arc_radius": 0.8}
+
+
+def test_measured_lead_values_per_thickness() -> None:
+    for t, (pl, al) in {2: (3.6, 0.9), 3: (4.0, 1.0), 4: (4.4, 1.1), 5: (5.7, 0.3), 6: (5.2, 1.3), 8: (6.0, 1.5)}.items():
+        s = DEFAULT_SETTINGS.with_overrides({"thickness": float(t)})
+        assert (s.lead.pierce_len, s.lead.approach_len) == (pl, al)
+        assert s.tech_matched
+
+
+def test_thick_plate_not_matched_and_unknown_thickness_not_matched() -> None:
+    assert not DEFAULT_SETTINGS.with_overrides({"thickness": 10.0}).tech_matched     # postup ABDAMPFEN/EINST
+    assert not DEFAULT_SETTINGS.with_overrides({"thickness": 7.0}).tech_matched      # není profil
+    assert DEFAULT_SETTINGS.with_overrides({"thickness": 6.0}).tech_matched
+
+
+def test_lst_uses_table_of_thickness(ref: Ref, matched: Dict[int, tuple]) -> None:
+    plan = _replay_plan(ref, matched, overcut=True)
+    for t, tid in ((4.0, "ST040MD0-N2S0-30-2"), (10.0, "ST100MD0-O2B0-30-2")):
+        s = DEFAULT_SETTINGS.with_overrides({"thickness": t})
+        text = build_lst(plan, META, s)[0].decode("cp1250")
+        assert "ST050MD0" not in text and "{{" not in text
+        assert f"DA,'{tid}','" in text and f"TC_LASER_ON(9,\"{tid}\",10,110);SprintLine" in text
+        assert f"DA,'{tid}'\r\nC\r\nENDE_LTT_CALLS" in text
+
+
+def test_evap_sprint_process_for_6_and_8mm(ref: Ref, matched: Dict[int, tuple]) -> None:
+    """O2 6–8 mm: každá kontura = průjezd ABDAMPFEN + návrat na začátek nájezdu + běžný propal a řez."""
+    plan = _two_part_plan(ref, matched)
+    plan = dataclasses.replace(plan, placements=[], operations=plan.ops_of(1))
+    s8 = DEFAULT_SETTINGS.with_overrides({"thickness": 8.0})
+    text = build_lst(plan, META, s8)[0].decode("cp1250")
+    sp = extract_program(text, "SP1")
+    joined = "\n".join(sp)
+    n = len(plan.operations)
+    assert joined.count("ABDAMPFEN_SprintLine") == n and joined.count("ABDAMPFEN-ENDE_SprintLine") == n
+    assert joined.count("SprintLine_ENDE") == n
+    for ln in sp:                                                   # příkazy jen s tabulkou 8 mm
+        if "TC_LASER_ON" in ln:
+            assert "ST080MD0-O2S0-30-2" in ln
+    # pořadí příkazů v jedné kontuře
+    first = joined.split(";(CISLO OBRYSU:2)")[0]
+    seq = re.findall(r"ABDAMPFEN_SprintLine|ABDAMPFEN-ENDE_SprintLine|\);SprintLine\n|LTT2|SprintLine_ENDE", first)
+    assert [x.strip() for x in seq][:5] == [
+        "ABDAMPFEN_SprintLine", "ABDAMPFEN-ENDE_SprintLine", ");SprintLine", "LTT2", "SprintLine_ENDE"
+    ]
+    # geometrie: obě dráhy (průjezd i řez) mají stejné body, návrat míří přesně na začátek nájezdu
+    blocks = run_nc(sp, plan.operations[0].pierce)
+    for b, op in zip(blocks, plan.operations):
+        runs: List[List] = []
+        for m in b.moves:
+            if m.laser:
+                if not runs or runs[-1][-1] is None:
+                    runs.append([])
+            else:
+                if runs and runs[-1] and runs[-1][-1] is not None:
+                    runs[-1].append(None)
+                continue
+            runs[-1].append(m)
+        paths = [[m for m in r if m is not None] for r in runs]
+        assert len(paths) == 2
+        pts = lambda r: [(round(m.p1[0], 2), round(m.p1[1], 2)) for m in r]
+        assert pts(paths[0]) == pts(paths[1])
+        assert math.dist(paths[1][0].p0, op.pierce) < 0.01 and math.dist(paths[0][0].p0, op.pierce) < 0.01
+
+
+def test_sprint_process_has_no_abdampfen(ref: Ref, matched: Dict[int, tuple]) -> None:
+    plan = _replay_plan(ref, matched, overcut=True)
+    for t in (2.0, 5.0):
+        text = build_lst(plan, META, DEFAULT_SETTINGS.with_overrides({"thickness": t}))[0].decode("cp1250")
+        assert "ABDAMPFEN_SprintLine" not in "\n".join(extract_program(text, "SP1"))
+
+
+def test_find_duplicates_reports_dropped_segments():
+    from app.chain import find_duplicates
+    from app.geometry import Seg
+
+    a = Seg.line((0, 0), (10, 0))
+    segs = [a, Seg.line((10, 0), (0, 0)), Seg.line((0, 0), (0, 10)), Seg.line((5, 5), (5, 5))]
+    uniq, dups = find_duplicates(segs, 0.01)
+    assert len(uniq) == 2 and len(dups) == 2

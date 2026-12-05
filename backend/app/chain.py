@@ -30,13 +30,19 @@ class _Nodes:
 
 def _dedupe(segs: List[Seg], tol: float) -> Tuple[List[Seg], int]:
     """Odstraní zdvojené prvky (stejná úsečka/oblouk nakreslená 2×) a prvky nulové délky."""
+    out, dups = find_duplicates(segs, tol)
+    return out, len(dups)
+
+
+def find_duplicates(segs: List[Seg], tol: float) -> Tuple[List[Seg], List[Seg]]:
+    """(unikátní prvky, zahozené prvky = duplicity a prvky nulové délky)."""
     seen = set()
     out: List[Seg] = []
-    dropped = 0
+    dropped: List[Seg] = []
     q = lambda v: round(v / max(tol, 1e-9))
     for s in segs:
         if s.length < 1e-9:
-            dropped += 1
+            dropped.append(s)
             continue
         if s.is_arc:
             a, b = sorted([s.a0, s.a0 + s.sweep])
@@ -46,7 +52,7 @@ def _dedupe(segs: List[Seg], tol: float) -> Tuple[List[Seg], int]:
             e = sorted([(q(s.p0[0]), q(s.p0[1])), (q(s.p1[0]), q(s.p1[1]))])
             key = ("L", e[0], e[1])
         if key in seen:
-            dropped += 1
+            dropped.append(s)
             continue
         seen.add(key)
         out.append(s)

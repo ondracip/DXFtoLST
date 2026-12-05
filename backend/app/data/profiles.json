@@ -1,0 +1,519 @@
+{
+ "2": {
+  "thickness": 2.0,
+  "table": "ST020MD0-N2S0-30-2",
+  "gas": "N2",
+  "process": "sprint",
+  "material": "St37-20",
+  "lead_in_row": "DA,'LI-1',2,2,2,11,11,10,1,1,9,310,210,110,0,0,0,0.30,0.30,1.40,0.15,0.15,0.15,\r\n* 90.00,90.00,90.00,0.00,0.00,0.00",
+  "cut_speed_mpm": 22.0,
+  "power_w": 4000,
+  "nozzle": "EAA23",
+  "lead_table": {
+   "straight": [
+    0.3,
+    0.3,
+    1.4
+   ],
+   "radius": [
+    0.15,
+    0.15,
+    0.15
+   ],
+   "precut": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "source": "12604154",
+  "lead": {
+   "pierce_len": 3.6,
+   "approach_len": 0.9,
+   "arc_radius": 0.15,
+   "out_arc_radius": 0.15
+  },
+  "sheet_tol": [
+   0.3,
+   0.3,
+   0.0,
+   4.0,
+   2.0
+  ],
+  "evap_speed_mpm": 15.0
+ },
+ "3": {
+  "thickness": 3.0,
+  "table": "ST030MD0-N2S0-30-2",
+  "gas": "N2",
+  "process": "sprint",
+  "material": "St37-30",
+  "sheet_tol": [
+   0.4,
+   0.4,
+   0.0,
+   4.0,
+   2.0
+  ],
+  "lead_in_row": "DA,'LI-1',2,2,2,11,11,10,1,1,9,310,210,110,0,0,0,0.55,0.55,1.80,0.18,0.18,0.80,\r\n* 90.00,90.00,90.00,0.00,0.00,0.00",
+  "cut_speed_mpm": 10.0,
+  "evap_speed_mpm": 15.0,
+  "power_w": 4000,
+  "nozzle": "EAA23",
+  "lead_table": {
+   "straight": [
+    0.55,
+    0.55,
+    1.8
+   ],
+   "radius": [
+    0.18,
+    0.18,
+    0.8
+   ],
+   "precut": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "source": "12604101",
+  "lead": {
+   "pierce_len": 4.0,
+   "approach_len": 1.0,
+   "arc_radius": 0.8,
+   "out_arc_radius": 0.8
+  }
+ },
+ "4": {
+  "thickness": 4.0,
+  "table": "ST040MD0-N2S0-30-2",
+  "gas": "N2",
+  "process": "sprint",
+  "material": "St37-40",
+  "lead_in_row": "DA,'LI-1',2,2,2,11,11,10,1,1,9,310,210,110,0,0,0,0.80,0.80,2.10,0.50,0.50,0.80,\r\n* 90.00,90.00,90.00,0.00,0.00,0.00",
+  "cut_speed_mpm": 7.2,
+  "power_w": 4000,
+  "nozzle": "EAA27",
+  "lead_table": {
+   "straight": [
+    0.8,
+    0.8,
+    2.1
+   ],
+   "radius": [
+    0.5,
+    0.5,
+    0.8
+   ],
+   "precut": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "source": "12604142",
+  "lead": {
+   "pierce_len": 4.4,
+   "approach_len": 1.1,
+   "arc_radius": 0.8,
+   "out_arc_radius": 0.8
+  },
+  "sheet_tol": [
+   0.5,
+   0.5,
+   0.0,
+   4.0,
+   2.0
+  ],
+  "evap_speed_mpm": 15.0
+ },
+ "5": {
+  "thickness": 5.0,
+  "table": "ST050MD0-N2S0-30-2",
+  "gas": "N2",
+  "process": "sprint",
+  "material": "St37-50",
+  "lead_in_row": "DA,'LI-1',2,2,2,11,11,10,1,1,9,310,210,110,0,0,0,1.20,1.20,2.30,0.50,0.50,0.80,\r\n* 90.00,90.00,90.00,0.00,0.00,0.00",
+  "cut_speed_mpm": 4.7,
+  "power_w": 4000,
+  "nozzle": "EAA27",
+  "lead_table": {
+   "straight": [
+    1.2,
+    1.2,
+    2.3
+   ],
+   "radius": [
+    0.5,
+    0.5,
+    0.8
+   ],
+   "precut": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "source": "12603551",
+  "lead": {
+   "pierce_len": 5.7,
+   "approach_len": 0.3,
+   "arc_radius": 0.8,
+   "out_arc_radius": 0.8
+  },
+  "sheet_tol": [
+   0.6,
+   0.6,
+   0.0,
+   4.0,
+   2.0
+  ],
+  "evap_speed_mpm": 15.0
+ },
+ "6": {
+  "thickness": 6.0,
+  "table": "ST060MD0-O2S0-30-2",
+  "gas": "O2",
+  "process": "evap_sprint",
+  "material": "St37-60",
+  "sheet_tol": [
+   0.7,
+   0.7,
+   0.0,
+   4.0,
+   2.0
+  ],
+  "lead_in_row": "DA,'LI-1',1,1,2,10,10,10,9,9,9,300,200,110,2,2,2,0.90,1.80,2.75,0.00,0.40,0.40,\r\n* 90.00,90.00,90.00,0.00,0.00,0.00",
+  "cut_speed_mpm": 2.9,
+  "power_w": 4000,
+  "nozzle": "EAA10",
+  "lead_table": {
+   "straight": [
+    0.9,
+    1.8,
+    2.75
+   ],
+   "radius": [
+    0.0,
+    0.4,
+    0.4
+   ],
+   "precut": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "source": "12604141",
+  "lead": {
+   "pierce_len": 5.2,
+   "approach_len": 1.3,
+   "arc_radius": 0.4,
+   "out_arc_radius": 0.4
+  },
+  "evap_speed_mpm": 15.0
+ },
+ "8": {
+  "thickness": 8.0,
+  "table": "ST080MD0-O2S0-30-2",
+  "gas": "O2",
+  "process": "evap_sprint",
+  "material": "St37-80",
+  "lead_in_row": "DA,'LI-1',1,1,2,10,10,10,9,9,9,300,200,110,2,2,2,1.20,3.10,4.40,0.00,0.40,0.40,\r\n* 90.00,90.00,90.00,0.00,0.00,0.00",
+  "cut_speed_mpm": 2.4,
+  "power_w": 4000,
+  "nozzle": "EAA10",
+  "lead_table": {
+   "straight": [
+    1.2,
+    3.1,
+    4.4
+   ],
+   "radius": [
+    0.0,
+    0.4,
+    0.4
+   ],
+   "precut": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "source": "12604145",
+  "lead": {
+   "pierce_len": 6.0,
+   "approach_len": 1.5,
+   "arc_radius": 0.4,
+   "out_arc_radius": 0.4
+  },
+  "sheet_tol": [
+   0.9,
+   0.9,
+   0.0,
+   4.0,
+   2.0
+  ],
+  "evap_speed_mpm": 15.0
+ },
+ "10": {
+  "thickness": 10.0,
+  "table": "ST100MD0-O2B0-30-2",
+  "gas": "O2",
+  "process": "evap_einst",
+  "material": "St37-100",
+  "lead_in_row": "DA,'LI-1',2,2,1,10,10,10,1,1,1,310,210,100,2,2,2,1.50,1.50,4.00,0.00,0.00,0.60,\r\n* 90.00,90.00,90.00,0.00,0.00,0.00",
+  "cut_speed_mpm": 1.7,
+  "power_w": 4000,
+  "nozzle": "EAA12",
+  "lead_table": {
+   "straight": [
+    1.5,
+    1.5,
+    4.0
+   ],
+   "radius": [
+    0.0,
+    0.0,
+    0.6
+   ],
+   "precut": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "source": "12604150",
+  "sheet_tol": [
+   0.9,
+   0.9,
+   0.0,
+   4.0,
+   2.0
+  ],
+  "evap_speed_mpm": 15.0
+ },
+ "12": {
+  "thickness": 12.0,
+  "table": "ST120MD0-O2B0-30-2",
+  "gas": "O2",
+  "process": "evap_einst",
+  "material": "St37-120",
+  "lead_in_row": "DA,'LI-1',2,2,2,10,10,10,1,1,1,310,210,110,2,2,2,2.00,2.00,4.50,0.00,0.00,0.70,\r\n* 90.00,90.00,90.00,0.00,0.00,0.00",
+  "cut_speed_mpm": 1.68,
+  "power_w": 4000,
+  "nozzle": "EAA12",
+  "lead_table": {
+   "straight": [
+    2.0,
+    2.0,
+    4.5
+   ],
+   "radius": [
+    0.0,
+    0.0,
+    0.7
+   ],
+   "precut": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "source": "12604152",
+  "sheet_tol": [
+   0.9,
+   0.9,
+   0.0,
+   4.0,
+   2.0
+  ],
+  "evap_speed_mpm": 15.0
+ },
+ "15": {
+  "thickness": 15.0,
+  "table": "ST150MD0-O2BW-30-2",
+  "gas": "O2",
+  "process": "evap_einst",
+  "material": "St37-150",
+  "lead_in_row": "DA,'LI-1',2,2,2,11,11,11,1,1,1,310,210,110,2,2,2,2.00,2.00,5.00,0.00,0.00,2.00,\r\n* 90.00,90.00,90.00,0.00,0.00,0.00",
+  "cut_speed_mpm": 1.3,
+  "power_w": 4000,
+  "nozzle": "EGL14",
+  "lead_table": {
+   "straight": [
+    2.0,
+    2.0,
+    5.0
+   ],
+   "radius": [
+    0.0,
+    0.0,
+    2.0
+   ],
+   "precut": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "source": "12604149",
+  "sheet_tol": [
+   0.9,
+   0.9,
+   0.0,
+   4.0,
+   2.0
+  ],
+  "evap_speed_mpm": 15.0
+ },
+ "16": {
+  "thickness": 16.0,
+  "table": "ST160MD0-O2BW-30-2",
+  "gas": "O2",
+  "process": "evap_einst",
+  "material": "St37-160",
+  "lead_in_row": "DA,'LI-1',2,2,2,11,11,11,1,1,1,310,210,110,2,2,2,2.50,2.50,2.50,0.00,0.00,2.00,\r\n* 90.00,90.00,90.00,0.00,0.00,0.00",
+  "cut_speed_mpm": 1.2,
+  "power_w": 4000,
+  "nozzle": "EGL14",
+  "lead_table": {
+   "straight": [
+    2.5,
+    2.5,
+    2.5
+   ],
+   "radius": [
+    0.0,
+    0.0,
+    2.0
+   ],
+   "precut": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "source": "12604161",
+  "sheet_tol": [
+   0.9,
+   0.9,
+   0.0,
+   4.0,
+   2.0
+  ],
+  "evap_speed_mpm": 15.0
+ },
+ "20": {
+  "thickness": 20.0,
+  "table": "ST200MD0-O2BW-30-2",
+  "gas": "O2",
+  "process": "evap_einst",
+  "material": "St37-200",
+  "lead_in_row": "DA,'LI-1',2,2,3,11,11,11,1,1,1,310,210,110,2,2,2,3.00,3.00,8.00,0.00,0.00,2.00,\r\n* 90.00,90.00,90.00,0.00,0.00,6.00",
+  "cut_speed_mpm": 0.9,
+  "power_w": 4000,
+  "nozzle": "EGL17",
+  "lead_table": {
+   "straight": [
+    3.0,
+    3.0,
+    8.0
+   ],
+   "radius": [
+    0.0,
+    0.0,
+    2.0
+   ],
+   "precut": [
+    0.0,
+    0.0,
+    6.0
+   ]
+  },
+  "source": "12604148",
+  "sheet_tol": [
+   0.9,
+   0.9,
+   0.0,
+   4.0,
+   2.0
+  ],
+  "evap_speed_mpm": 15.0
+ },
+ "25": {
+  "thickness": 25.0,
+  "table": "ST250MD0-O2BW-30-2",
+  "gas": "O2",
+  "process": "evap_einst",
+  "material": "St37-250",
+  "sheet_tol": [
+   0.9,
+   0.9,
+   0.0,
+   4.0,
+   2.0
+  ],
+  "lead_in_row": "DA,'LI-1',2,2,3,11,11,11,1,1,1,310,210,110,2,2,2,4.00,4.00,5.00,0.00,0.00,3.00,\r\n* 90.00,90.00,90.00,0.00,0.00,8.00",
+  "cut_speed_mpm": 0.65,
+  "power_w": 4000,
+  "nozzle": "EGL20",
+  "lead_table": {
+   "straight": [
+    4.0,
+    4.0,
+    5.0
+   ],
+   "radius": [
+    0.0,
+    0.0,
+    3.0
+   ],
+   "precut": [
+    0.0,
+    0.0,
+    8.0
+   ]
+  },
+  "source": "12604121",
+  "evap_speed_mpm": 15.0
+ },
+ "30": {
+  "thickness": 30.0,
+  "table": "ST300MD0-O2BW-30-2",
+  "gas": "O2",
+  "process": "evap_einst",
+  "material": "St37-300",
+  "lead_in_row": "DA,'LI-1',2,2,3,11,11,11,1,1,1,310,210,100,2,2,2,4.00,4.00,10.00,0.00,0.00,\r\n* 3.00,90.00,90.00,90.00,0.00,0.00,8.00",
+  "cut_speed_mpm": 0.85,
+  "power_w": 8000,
+  "nozzle": "EGL20",
+  "lead_table": {
+   "straight": [
+    4.0,
+    4.0,
+    10.0
+   ],
+   "radius": [
+    0.0,
+    0.0,
+    3.0
+   ],
+   "precut": [
+    0.0,
+    0.0,
+    8.0
+   ]
+  },
+  "source": "12604156",
+  "sheet_tol": [
+   0.9,
+   0.9,
+   0.0,
+   4.0,
+   2.0
+  ],
+  "evap_speed_mpm": 15.0
+ }
+}
