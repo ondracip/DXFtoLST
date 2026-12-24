@@ -37,6 +37,20 @@ export async function convertDxf(
   return (await res.json()) as ConvertResponse;
 }
 
+export async function convertMany(
+  items: { file: File; qty: number }[],
+  params: ConvertParams,
+  signal?: AbortSignal,
+): Promise<ConvertResponse> {
+  const form = new FormData();
+  for (const it of items) form.append("files", it.file);
+  form.append("quantities", JSON.stringify(items.map((it) => it.qty)));
+  form.append("params", JSON.stringify(params));
+  const res = await fetch(`${API_BASE}/api/convert-many`, { method: "POST", body: form, signal });
+  if (!res.ok) throw new ApiError(res.status, await errorMessage(res));
+  return (await res.json()) as ConvertResponse;
+}
+
 export async function checkDxf(file: File, params: ConvertParams, signal?: AbortSignal): Promise<CheckResult> {
   const form = new FormData();
   form.append("file", file);

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from .chain import chain_segments, find_duplicates
+from .chain import build_contours, find_duplicates, repair_messages
 from .config import DEFAULT_SETTINGS, Settings
 from .dxf_reader import DxfError, read_dxf
 from .geometry import Contour, Seg, dist
@@ -45,17 +45,15 @@ def check_dxf(content: bytes, overrides: Optional[Dict[str, Any]] = None, settin
 
     issues: List[Dict[str, str]] = [_issue("warn", "dxf", w) for w in dxf.warnings]
     _uniq, dups = find_duplicates(dxf.segs, cfg.join_tol)
-    contours, open_chains, _w = chain_segments(dxf.segs, cfg.join_tol)
+    contours, open_chains, spurs, bridges, _w = build_contours(dxf.segs, cfg.join_tol, cfg.repair_gap, cfg.gap_mode == "bridge")
 
     if dups:
         issues.append(_issue("warn", "duplicates",
                              f"{len(dups)} duplicitních prvků (stejná čára nakreslená vícekrát) – při převodu se odstraní."))
-    if open_chains:
-        n = sum(len(c) for c in open_chains)
-        worst = max(dist(c[0].p0, c[-1].p1) for c in open_chains)
-        issues.append(_issue("error", "open",
-                             f"{len(open_chains)} otevřených řetězců ({n} prvků), největší mezera {worst:.2f} mm – "
-                             f"nelze pálit a bez opravy se vynechají (tolerance spojení {cfg.join_tol} mm)."))
+    for msg in repair_messages(open_chains, spurs, bridges, cfg):
+        code = ("open" if "otevřených" in msg else "repaired" if msg.startswith("Opraveno")
+                else "bridges" if msg.startswith("Nalezeno") else "spurs")
+        issues.append(_issue("error" if code == "open" else "warn", code, msg))
     if not contours:
         issues.append(_issue("error", "no_contour", "Nebyla nalezena žádná uzavřená kontura."))
 
@@ -99,9 +97,14 @@ def check_dxf(content: bytes, overrides: Optional[Dict[str, Any]] = None, settin
     return {
         "ok": not any(i["level"] == "error" for i in issues),
         "issues": issues,
-        "counts": {"contours": len(contours), "open": len(open_chains), "duplicates": len(dups)},
+        "counts": {"contours": len(contours), "open": len(open_chains), "duplicates": len(dups),
+                   "repaired": sum(not b.bridge for b in bridges),
+                   "bridges": sum(b.bridge for b in bridges), "spurs": len(spurs)},
         "ok_paths": out_ok,
         "open_paths": [_poly(c) for c in open_chains],
+        "spur_paths": [_poly(c) for c in spurs[:500]],
+        "repaired": [[round((b.p0[0] + b.p1[0]) / 2, 2), round((b.p0[1] + b.p1[1]) / 2, 2)] for b in bridges if not b.bridge],
+        "bridges": [[round((b.p0[0] + b.p1[0]) / 2, 2), round((b.p0[1] + b.p1[1]) / 2, 2)] for b in bridges if b.bridge],
         "dup_paths": [_poly([s]) for s in dups[:500]],
         "gaps": gaps,
         "bbox": bbox,

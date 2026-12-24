@@ -7,13 +7,13 @@ from datetime import datetime
 from pathlib import PurePath
 from typing import Any, Dict, List, Optional, Tuple
 
-from .chain import chain_segments
+from .chain import build_contours, repair_messages
 from .config import DEFAULT_SETTINGS, Settings
 from .dxf_reader import DxfError, read_dxf
 from .geometry import Point
 from .lst_writer import build_lst
 from .models import JobMeta, Plan
-from .planner import PlanError, plan_cutting
+from .planner import PlanError, plan_cutting, plan_multi
 
 
 class ConversionError(Exception):
@@ -63,7 +63,9 @@ def _preview(plan: Plan) -> Dict[str, Any]:
     return {
         "sheet": {"x": plan.sheet_x, "y": plan.sheet_y},
         "part": {"x": plan.part_x, "y": plan.part_y, "w": plan.part_w, "h": plan.part_h},
-        "parts": [{"x": x, "y": y, "w": plan.part_w, "h": plan.part_h} for x, y in plan.positions],
+        "parts": [{"x": x, "y": y, "w": plan.types[t]["w"], "h": plan.types[t]["h"], "name": plan.types[t]["name"]}
+                  for (x, y), t in zip(plan.positions, plan.part_type)] if plan.types else
+                 [{"x": x, "y": y, "w": plan.part_w, "h": plan.part_h} for x, y in plan.positions],
         "ops": ops,
     }
 
@@ -90,15 +92,10 @@ def convert_dxf(
     if not dxf.segs:
         raise ConversionError("DXF neobsahuje žádné úsečky, oblouky ani kružnice.")
 
-    contours, open_chains, w = chain_segments(dxf.segs, cfg.join_tol)
+    contours, open_chains, spurs, bridges, w = build_contours(dxf.segs, cfg.join_tol, cfg.repair_gap, cfg.gap_mode == "bridge")
     warnings += w
-    if open_chains:
-        n = sum(len(c) for c in open_chains)
-        warnings.append(
-            f"{len(open_chains)} otevřených řetězců ({n} prvků) nelze pálit a byly ignorovány – "
-            "zkontrolujte mezery v kresbě (tolerance spojení "
-            f"{cfg.join_tol} mm)."
-        )
+    warnings += repair_messages(open_chains, spurs, bridges, cfg)
+    n_open = len(open_chains)
     if not contours:
         raise ConversionError("V DXF nebyla nalezena žádná uzavřená kontura.")
 
@@ -108,8 +105,12 @@ def convert_dxf(
         raise ConversionError(str(exc)) from exc
     warnings += plan.warnings
 
+    return _finish(plan, cfg, _job_name(source_name), warnings, n_open)
+
+
+def _finish(plan: Plan, cfg: Settings, job: str, warnings: List[str], n_open: int,
+            extra: Optional[Dict[str, Any]] = None) -> ConvertResult:
     now = datetime.now()
-    job = _job_name(source_name)
     meta = JobMeta(
         job=job,
         part_id=job,
@@ -122,8 +123,9 @@ def convert_dxf(
 
     stats = {
         "contours": plan.n_contours,
-        "holes": sum(1 for o in plan.operations if o.kind == "inner"),
-        "outlines": sum(1 for o in plan.operations if o.kind == "outer"),
+        "open_chains": n_open,
+        "holes": len({(o.part, o.contour_id) for o in plan.operations if o.kind == "inner"}),
+        "outlines": len({(o.part, o.contour_id) for o in plan.operations if o.kind == "outer"}),
         "cut_length_mm": round(plan.cut_length, 1),
         "rapid_length_mm": round(plan.rapid_length, 1),
         "est_time_min": round(times["total_s"] / 60.0, 2),
@@ -151,6 +153,8 @@ def convert_dxf(
             "part_gap": cfg.part_gap,
         },
     }
+    if extra:
+        stats.update(extra)
     return ConvertResult(
         filename=f"{meta.program_name}.LST",
         lst=lst,
@@ -158,3 +162,63 @@ def convert_dxf(
         warnings=warnings,
         preview=_preview(plan),
     )
+
+
+def convert_many(
+    files: List[Tuple[str, bytes, int]],
+    overrides: Optional[Dict[str, Any]] = None,
+    settings: Settings = DEFAULT_SETTINGS,
+) -> ConvertResult:
+    """Více DXF najednou (každý s vlastním počtem kusů) → jedna tabule, jeden LST.
+
+    Rozloží se, co se na tabuli vejde; u dílů, ze kterých se nevešly všechny kusy, se vypíše varování.
+    """
+    if not files:
+        raise ConversionError("Nebyl zadán žádný DXF.")
+    try:
+        cfg = settings.with_overrides({k: v for k, v in (overrides or {}).items() if k != "quantity"})
+    except ValueError as exc:
+        raise ConversionError(str(exc)) from exc
+    warnings: List[str] = []
+    if not cfg.tech_matched:
+        warnings.append(cfg.tech_note())
+    items = []
+    n_open = 0
+    for name, content, qty in files:
+        if qty < 1:
+            continue
+        try:
+            dxf = read_dxf(content)
+        except DxfError as exc:
+            raise ConversionError(f"{name}: {exc}") from exc
+        if not dxf.segs:
+            raise ConversionError(f"{name}: DXF neobsahuje žádné úsečky, oblouky ani kružnice.")
+        contours, open_chains, spurs, bridges, w = build_contours(dxf.segs, cfg.join_tol, cfg.repair_gap,
+                                                                  cfg.gap_mode == "bridge")
+        msgs = dxf.warnings + w + repair_messages(open_chains, spurs, bridges, cfg)
+        warnings += [f"{name}: {m}" for m in msgs]
+        n_open += len(open_chains)
+        if not contours:
+            raise ConversionError(f"{name}: v DXF nebyla nalezena žádná uzavřená kontura.")
+        items.append((name, contours, qty))
+    if not items:
+        raise ConversionError("Všechny díly mají počet kusů 0.")
+    try:
+        plan, counts = plan_multi(items, cfg)
+    except PlanError as exc:
+        raise ConversionError(str(exc)) from exc
+    warnings += plan.warnings
+    for k, ty in enumerate(plan.types):
+        ty["id"] = _job_name(ty["name"])
+    requested = sum(q for _n, _c, q in items)
+    placed = sum(counts)
+    short = [(n, c, q) for (n, _cs, q), c in zip(items, counts) if c < q]
+    if short:
+        detail = ", ".join(f"{n} {c}/{q} ks" for n, c, q in short)
+        warnings.insert(0, f"Na tabuli se vešlo jen {placed}/{requested} ks – {detail}.")
+    extra = {
+        "files": [{"name": n, "requested": q, "placed": c} for (n, _cs, q), c in zip(items, counts)],
+        "requested": requested,
+    }
+    job = _job_name(items[0][0]) if len(items) == 1 else _job_name(PurePath(items[0][0]).stem + "_MIX")
+    return _finish(plan, cfg, job, warnings, n_open, extra)

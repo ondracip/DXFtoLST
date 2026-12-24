@@ -146,6 +146,8 @@ class Settings:
     lead: LeadConfig = field(default_factory=LeadConfig)
     plan: PlanConfig = field(default_factory=PlanConfig)
     join_tol: float = 0.01           # tolerance spojování koncových bodů v DXF [mm]
+    repair_gap: float = 2.0          # automaticky spojit mezery v kresbě do této vzdálenosti [mm] (0 = vypnuto)
+    gap_mode: str = "bridge"         # mezery nad 0,1 mm: "bridge" = ponechat jako můstky, "join" = spojit
     sample_tol: float = 0.01         # chordální tolerance vzorkování oblouků [mm]
     repeats: int = 1                 # počet opakování programu (SollAnzahl)
     quantity: int = 1                # počet kusů (kopií dílu) na jedné tabuli
@@ -227,6 +229,8 @@ class Settings:
             tech=tech,
             plan=replace(self.plan, **{k: v for k, v in m.items() if k in plan_keys}),
             join_tol=m.get("join_tol", self.join_tol),
+            repair_gap=float(m.get("repair_gap", self.repair_gap)),
+            gap_mode=str(m.get("gap_mode", self.gap_mode)),
             quantity=qty,
             part_gap=float(m.get("part_gap", self.part_gap)),
         )

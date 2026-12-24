@@ -27,8 +27,7 @@ MM,AT,1,  30,1,1,,'TeileIdentNr'                      ,,'',T
 MM,AT,1,  40,1,1,,'Auftragsname'                      ,,'',T
 MM,AT,1,  50,1,1,,'AGANr'                             ,,'',T
 C
-ZA,DA,1
-DA,1,'{{JOB}}_01','{{PART_ID}}','{{JOB}}_{{PART_ID}}','0020'
+{{PARTORDER_BLOCK}}
 C
 ENDE_PARTORDER_IN_PRODORDER
 C

@@ -7,7 +7,7 @@ from __future__ import annotations
 import base64
 import json
 import os
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,7 +19,7 @@ from starlette.concurrency import run_in_threadpool
 from .config import DEFAULT_SETTINGS, MAX_QUANTITY, MAX_THICKNESS, MIN_THICKNESS, thickness_rules
 from .profiles import known_thicknesses
 from .check import check_dxf
-from .pipeline import ConversionError, ConvertResult, convert_dxf
+from .pipeline import ConversionError, ConvertResult, convert_dxf, convert_many
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
@@ -65,6 +65,8 @@ class ConvertParams(BaseModel):
     sheet_y: Optional[float] = Field(None, ge=100, le=10000)
     part_gap: Optional[float] = Field(None, ge=0, le=500)
     join_tol: Optional[float] = Field(None, gt=0, le=1)
+    repair_gap: Optional[float] = Field(None, ge=0, le=5)
+    gap_mode: Optional[Literal["bridge", "join"]] = None
     optimize_order: Optional[bool] = None
 
     def overrides(self) -> Dict[str, Any]:
@@ -93,6 +95,45 @@ async def _run(file: UploadFile, params: str) -> ConvertResult:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+MAX_FILES = 30
+
+
+@app.post("/api/convert-many")
+async def convert_many_api(files: List[UploadFile] = File(...), quantities: str = Form("[]"),
+                           params: str = Form("{}")) -> Dict[str, Any]:
+    """Více DXF (každý s počtem kusů) na jednu tabuli → jeden LST. ``quantities`` = JSON seznam počtů."""
+    if len(files) > MAX_FILES:
+        raise HTTPException(status_code=422, detail=f"Najednou lze převést nejvýše {MAX_FILES} DXF.")
+    try:
+        qty = [int(q) for q in json.loads(quantities or "[]")]
+        overrides = ConvertParams(**json.loads(params or "{}")).overrides()
+    except (json.JSONDecodeError, ValidationError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=f"Neplatné parametry: {exc}") from exc
+    if len(qty) != len(files) or any(q < 0 or q > MAX_QUANTITY for q in qty):
+        raise HTTPException(status_code=422, detail=f"Počet kusů u každého DXF musí být 0–{MAX_QUANTITY}.")
+    items = []
+    total = 0
+    for f, q in zip(files, qty):
+        content = await f.read(MAX_UPLOAD_BYTES + 1)
+        total += len(content)
+        if len(content) > MAX_UPLOAD_BYTES or total > 2 * MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Soubory jsou příliš velké (limit 25 MB na soubor, 50 MB celkem).")
+        if not content:
+            raise HTTPException(status_code=422, detail=f"Soubor {f.filename} je prázdný.")
+        items.append((f.filename or "part.dxf", content, q))
+    try:
+        r = await run_in_threadpool(convert_many, items, overrides)
+    except ConversionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {
+        "filename": r.filename,
+        "lst_base64": base64.b64encode(r.lst).decode("ascii"),
+        "stats": r.stats,
+        "warnings": r.warnings,
+        "preview": r.preview,
+    }
+
+
 @app.post("/api/check")
 async def check(file: UploadFile = File(...), params: str = Form("{}")) -> Dict[str, Any]:
     """Kontrola DXF před převodem: otevřené kontury, duplicity, velikost vůči tabuli + kresba k obarvení."""
@@ -118,7 +159,7 @@ def lead_defaults(thickness: float = 5.0) -> Dict[str, Any]:
     cfg = DEFAULT_SETTINGS.with_overrides({"thickness": thickness})
     return {
         "thickness": thickness,
-        "values": rules,
+        "values": {**rules, "repair_gap": DEFAULT_SETTINGS.repair_gap},
         "tech_matched": cfg.tech_matched,
         "note": cfg.tech_note(),
         "table": cfg.tech.table,

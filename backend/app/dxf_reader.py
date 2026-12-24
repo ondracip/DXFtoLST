@@ -126,13 +126,9 @@ def read_dxf(content: bytes) -> DxfData:
             raise DxfError(f"Soubor se nepodařilo načíst jako DXF: {exc}") from exc
 
     data = DxfData(segs=[])
-    units = int(doc.header.get("$INSUNITS", 0))
-    if units in _UNIT_TO_MM:
-        data.unit_scale = _UNIT_TO_MM[units]
-        if units == 0:
-            data.warnings.append("DXF nemá nastavené jednotky – předpokládám milimetry.")
-    else:
-        data.warnings.append(f"Neznámé jednotky DXF ($INSUNITS={units}) – předpokládám milimetry.")
+    # Výkresy pro laser jsou vždy v milimetrech – $INSUNITS se záměrně ignoruje
+    # (CAD často ukládá nesprávné nebo žádné jednotky).
+    data.unit_scale = 1.0
 
     raw: List[Seg] = []
     for entity in doc.modelspace():

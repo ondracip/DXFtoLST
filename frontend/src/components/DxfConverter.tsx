@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent } from "react";
-import { ApiError, checkDxf, convertDxf, downloadLst, fetchLeadDefaults } from "../api";
+import { ApiError, checkDxf, convertDxf, convertMany, downloadLst, fetchLeadDefaults } from "../api";
 import type { CheckIssue, CheckResult, ConvertParams, ConvertResponse } from "../types";
 
 const MAX_BYTES = 25 * 1024 * 1024; // shodně s backendem
@@ -32,6 +32,8 @@ interface FormState {
   out_arc_radius: string;
   margin: string;
   part_gap: string;
+  repair_gap: string;
+  gap_mode: "bridge" | "join";
   optimize_order: boolean;
 }
 
@@ -47,6 +49,8 @@ const DEFAULTS: FormState = {
   out_arc_radius: "",
   margin: "",
   part_gap: "",
+  repair_gap: "",
+  gap_mode: "bridge",
   optimize_order: true,
 };
 
@@ -68,6 +72,8 @@ function toParams(f: FormState): ConvertParams {
     out_arc_radius: num(f.out_arc_radius),
     margin: num(f.margin),
     part_gap: num(f.part_gap),
+    repair_gap: num(f.repair_gap),
+    gap_mode: f.gap_mode,
     optimize_order: f.optimize_order,
   };
 }
@@ -85,7 +91,10 @@ interface Props {
 }
 
 export default function DxfConverter({ onResult, onCheck }: Props) {
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<{ file: File; qty: string }[]>([]);
+  const [active, setActive] = useState(0);
+  const file: File | null = files[active]?.file ?? files[0]?.file ?? null;
+  const multi = files.length > 1;
   const [form, setForm] = useState<FormState>(DEFAULTS);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const [dragOver, setDragOver] = useState(false);
@@ -127,7 +136,7 @@ export default function DxfConverter({ onResult, onCheck }: Props) {
     }
     const ac = new AbortController();
     const id = window.setTimeout(() => {
-      checkDxf(file, toParams(form), ac.signal)
+      checkDxf(file, multi ? { ...toParams(form), quantity: 1 } : toParams(form), ac.signal)
         .then((c) => {
           setIssues(c.issues);
           onCheck(c);
@@ -143,38 +152,52 @@ export default function DxfConverter({ onResult, onCheck }: Props) {
       ac.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [file, form.thickness, form.quantity, form.sheet_x, form.sheet_y, form.margin, form.part_gap]);
+  }, [file, multi, form.thickness, form.quantity, form.sheet_x, form.sheet_y, form.margin, form.part_gap, form.repair_gap, form.gap_mode]);
 
-  const pickFile = useCallback(
-    (f: File | undefined) => {
-      if (!f) return;
+  const addFiles = useCallback(
+    (list: FileList | File[] | null | undefined) => {
+      const arr = Array.from(list ?? []);
+      if (arr.length === 0) return;
       abortRef.current?.abort();
       onResult(null);
-      onCheck(null);
-      setFile(null);
-      if (!/\.dxf$/i.test(f.name)) {
-        setStatus({ kind: "error", message: "Vyberte soubor ve formátu DXF (.dxf)." });
+      const bad = arr.find((f) => !/\.dxf$/i.test(f.name));
+      if (bad) {
+        setStatus({ kind: "error", message: `${bad.name}: vyberte soubor ve formátu DXF (.dxf).` });
         return;
       }
-      if (f.size > MAX_BYTES) {
-        setStatus({ kind: "error", message: "Soubor je větší než 25 MB." });
+      const big = arr.find((f) => f.size > MAX_BYTES);
+      if (big) {
+        setStatus({ kind: "error", message: `${big.name} je větší než 25 MB.` });
         return;
       }
-      setFile(f);
+      setFiles((prev) => {
+        const keep = prev.filter((p) => !arr.some((a) => a.name === p.file.name));
+        const next = [...keep, ...arr.map((f) => ({ file: f, qty: "1" }))];
+        setActive(next.length - 1);
+        return next.slice(0, 30);
+      });
       setStatus({ kind: "idle" });
     },
-    [onResult, onCheck],
+    [onResult],
   );
 
+  const removeFile = (k: number) => {
+    abortRef.current?.abort();
+    onResult(null);
+    setFiles((prev) => prev.filter((_, i) => i !== k));
+    setActive(0);
+    setStatus({ kind: "idle" });
+  };
+
   const onInput = (e: ChangeEvent<HTMLInputElement>) => {
-    pickFile(e.target.files?.[0]);
+    addFiles(e.target.files);
     e.target.value = ""; // umožní vybrat stejný soubor znovu
   };
 
   const onDrop = (e: DragEvent<HTMLLabelElement>) => {
     e.preventDefault();
     setDragOver(false);
-    pickFile(e.dataTransfer.files?.[0]);
+    addFiles(e.dataTransfer.files);
   };
 
   const run = useCallback(async () => {
@@ -186,7 +209,13 @@ export default function DxfConverter({ onResult, onCheck }: Props) {
     setConfirmed(false);
     onResult(null);
     try {
-      const result = await convertDxf(file, toParams(form), ac.signal);
+      const result = multi
+        ? await convertMany(
+            files.map((f) => ({ file: f.file, qty: Math.max(0, Math.round(num(f.qty) ?? 0)) })),
+            { ...toParams(form), quantity: undefined },
+            ac.signal,
+          )
+        : await convertDxf(file, toParams(form), ac.signal);
       setStatus({ kind: "done", result });
       onResult(result);
     } catch (err) {
@@ -195,10 +224,10 @@ export default function DxfConverter({ onResult, onCheck }: Props) {
         err instanceof ApiError ? err.message : "Server neodpovídá. Běží backend (uvicorn) na portu 8000?";
       setStatus({ kind: "error", message });
     }
-  }, [file, form, onResult]);
+  }, [file, files, multi, form, onResult]);
 
   // jen textová pole formuláře (optimize_order je přepínač)
-  type TextKey = Exclude<keyof FormState, "optimize_order">;
+  type TextKey = Exclude<keyof FormState, "optimize_order" | "gap_mode">;
   const field = (key: TextKey, label: string, unit: string, opts?: { auto?: boolean; className?: string }) => (
     <label className={`flex min-w-0 flex-col gap-1 text-sm ${opts?.className ?? ""}`}>
       <span className="truncate text-slate-400">{label}</span>
@@ -218,8 +247,8 @@ export default function DxfConverter({ onResult, onCheck }: Props) {
   const loading = status.kind === "loading";
   const tNow = num(form.thickness);
   const sheetNow = `${num(form.sheet_x)}x${num(form.sheet_y)}`;
-  const ADV: TextKey[] = ["pierce_len", "approach_len", "arc_radius", "overcut", "out_arc_radius", "margin", "part_gap"];
-  const changed = ADV.filter((k) => form[k].trim() !== "").length;
+  const ADV: TextKey[] = ["pierce_len", "approach_len", "arc_radius", "overcut", "out_arc_radius", "margin", "part_gap", "repair_gap"];
+  const changed = ADV.filter((k) => form[k].trim() !== "").length + (form.gap_mode !== "bridge" ? 1 : 0);
 
   return (
     <section className="flex flex-col gap-4" aria-label="Převod DXF na LST">
@@ -240,7 +269,7 @@ export default function DxfConverter({ onResult, onCheck }: Props) {
                           : "border-slate-700 hover:border-slate-500 hover:bg-slate-900/50"
                     }`}
       >
-        <input type="file" accept=".dxf" className="sr-only" onChange={onInput} />
+        <input type="file" accept=".dxf" multiple className="sr-only" onChange={onInput} />
         <span className="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-slate-800 text-sky-300 group-hover:bg-slate-700">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
                strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -255,16 +284,77 @@ export default function DxfConverter({ onResult, onCheck }: Props) {
           </svg>
         </span>
         <span className="flex min-w-0 flex-col">
-          <span className="truncate font-medium">{file ? file.name : "Přetáhněte DXF nebo klikněte"}</span>
+          <span className="truncate font-medium">
+            {multi ? `${files.length} výkresů DXF` : file ? file.name : "Přetáhněte DXF nebo klikněte"}
+          </span>
           <span className="text-sm text-slate-400">
-            {file ? `${(file.size / 1024).toFixed(0)} kB · kliknutím vyberete jiný` : "2D kontura: úsečky, oblouky, kružnice, polylinie"}
+            {file
+              ? "kliknutím nebo přetažením přidáte další výkres"
+              : "jeden nebo více výkresů najednou (2D: úsečky, oblouky, kružnice)"}
           </span>
         </span>
       </label>
 
+      {multi && (
+        <div className="card gap-2">
+          <div className="card-title">
+            <span className="step">≡</span>Seznam dílů
+            <span className="ml-auto text-xs font-normal normal-case tracking-normal text-slate-400">
+              celkem {files.reduce((a, f) => a + Math.max(0, Math.round(num(f.qty) ?? 0)), 0)} ks
+            </span>
+          </div>
+          <ul className="flex flex-col gap-1.5">
+            {files.map((f, k) => (
+              <li
+                key={f.file.name}
+                className={`flex items-center gap-2 rounded-lg border px-2 py-1.5 ${
+                  k === active ? "border-sky-600/70 bg-sky-500/10" : "border-slate-800 bg-slate-950/50"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => setActive(k)}
+                  className="min-w-0 flex-1 truncate text-left text-sm hover:text-white"
+                  title="Zobrazit kontrolu výkresu"
+                >
+                  {f.file.name}
+                </button>
+                <span className="field-box w-20">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    aria-label={`Počet kusů ${f.file.name}`}
+                    value={f.qty}
+                    disabled={loading}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setFiles((prev) => prev.map((p, i) => (i === k ? { ...p, qty: v } : p)));
+                    }}
+                  />
+                  <span className="field-unit">ks</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => removeFile(k)}
+                  disabled={loading}
+                  aria-label={`Odebrat ${f.file.name}`}
+                  className="grid h-8 w-8 place-items-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-red-300"
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs text-slate-500">
+            Všechny díly se rozloží na jednu tabuli do jednoho LST. Co se nevejde, se vynechá a aplikace napíše kolik.
+            Kliknutím na název zobrazíte kontrolu výkresu.
+          </p>
+        </div>
+      )}
+
       <fieldset className="card" disabled={loading}>
-        <legend className="sr-only">Materiál</legend>
-        <div className="card-title"><span className="step">1</span>Tloušťka materiálu</div>
+        <legend className="sr-only">Tloušťka a počet kusů</legend>
+        <div className="card-title"><span className="step">1</span>Tloušťka a počet kusů</div>
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Rychlá volba tloušťky">
           {known.map((k) => (
             <button
@@ -278,17 +368,25 @@ export default function DxfConverter({ onResult, onCheck }: Props) {
             </button>
           ))}
         </div>
-        <div className="flex items-end gap-3">
-          {field("thickness", "Jiná tloušťka", "mm", { className: "w-32" })}
-          {tNow !== undefined && known.length > 0 && !known.includes(tNow) && (
-            <span className="pb-2 text-xs text-amber-300">mimo ověřené tabulky</span>
+        <div className="grid grid-cols-2 gap-2.5">
+          {field("thickness", "Jiná tloušťka", "mm")}
+          {multi ? (
+            <div className="flex flex-col justify-end gap-1 text-sm">
+              <span className="text-slate-400">Počet kusů</span>
+              <span className="rounded-lg border border-dashed border-slate-700 px-2.5 py-1.5 text-slate-400">v seznamu dílů</span>
+            </div>
+          ) : (
+            field("quantity", "Počet kusů", "ks")
           )}
         </div>
+        {tNow !== undefined && known.length > 0 && !known.includes(tNow) && (
+          <span className="text-xs text-amber-300">Tloušťka mimo ověřené tabulky.</span>
+        )}
       </fieldset>
 
       <fieldset className="card" disabled={loading}>
-        <legend className="sr-only">Tabule a kusy</legend>
-        <div className="card-title"><span className="step">2</span>Tabule a počet kusů</div>
+        <legend className="sr-only">Formát tabule</legend>
+        <div className="card-title"><span className="step">2</span>Formát tabule</div>
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Formát tabule">
           {SHEETS.map(([x, y]) => (
             <button
@@ -302,10 +400,9 @@ export default function DxfConverter({ onResult, onCheck }: Props) {
             </button>
           ))}
         </div>
-        <div className="grid grid-cols-[1fr_1fr_5rem] gap-2">
+        <div className="grid grid-cols-2 gap-2.5">
           {field("sheet_x", "Délka X", "mm")}
           {field("sheet_y", "Šířka Y", "mm")}
-          {field("quantity", "Kusů", "ks")}
         </div>
       </fieldset>
 
@@ -355,12 +452,25 @@ export default function DxfConverter({ onResult, onCheck }: Props) {
             {field("overcut", "Přesah", "mm", { auto: true })}
             {field("margin", "Okraj tabule", "mm", { auto: true })}
             {field("part_gap", "Mezera mezi kusy", "mm", { auto: true })}
+            {field("repair_gap", "Opravit mezery do", "mm", { auto: true })}
           </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span className="text-slate-400">Mezery v kresbě nad 0,1 mm</span>
+            <div className="segmented" role="group" aria-label="Mezery v kresbě">
+              <button type="button" aria-pressed={form.gap_mode === "bridge"}
+                      onClick={() => setForm({ ...form, gap_mode: "bridge" })}>můstky</button>
+              <button type="button" aria-pressed={form.gap_mode === "join"}
+                      onClick={() => setForm({ ...form, gap_mode: "join" })}>spojit</button>
+            </div>
+          </div>
+          <p className="-mt-1 text-xs text-slate-500">
+            Můstky: mezera zůstane nepropálená, úseky mezi ní se pálí zvlášť. Spojit: mezera se propálí rovnou čarou.
+          </p>
           {changed > 0 && (
             <button
               type="button"
               className="self-start text-xs text-sky-300 underline-offset-2 hover:underline"
-              onClick={() => setForm({ ...form, ...Object.fromEntries(ADV.map((k) => [k, ""])) })}
+              onClick={() => setForm({ ...form, ...Object.fromEntries(ADV.map((k) => [k, ""])), gap_mode: "bridge" })}
             >
               Vrátit vše na automatické hodnoty
             </button>
@@ -420,11 +530,15 @@ function Result({
   onConfirm: (v: boolean) => void;
 }) {
   const s = result.stats;
+  const [openOk, setOpenOk] = useState(false);
+  const many = s.files && s.files.length > 1;
   const rows: [string, string][] = [
-    ["Počet kusů", `${s.copies} × ${s.contours_per_part} kontur`],
+    many
+      ? ["Počet kusů", `${s.copies} z ${s.requested ?? s.copies} ks (${s.files!.length} dílů)`]
+      : ["Počet kusů", `${s.copies} × ${s.contours_per_part} kontur`],
     ["Kontur celkem", `${s.contours} (${s.holes} děr + ${s.outlines} obrysů)`],
     ["Materiál", `${s.thickness_mm} mm, tabule ${s.sheet_x_mm} × ${s.sheet_y_mm} mm`],
-    ["Rozměr dílu", `${s.part_w_mm} × ${s.part_h_mm} mm`],
+    ...(many ? [] : [["Rozměr dílu", `${s.part_w_mm} × ${s.part_h_mm} mm`] as [string, string]]),
     ["Délka řezu", `${(s.cut_length_mm / 1000).toFixed(2)} m`],
     ["Přejezdy", `${(s.rapid_length_mm / 1000).toFixed(2)} m` + (s.order_gain_mm > 0 ? ` (−${(s.order_gain_mm / 1000).toFixed(2)} m optimalizací)` : "")],
     ["Odhad času", fmtMin(s.est_time_min)],
@@ -441,13 +555,57 @@ function Result({
         ))}
       </dl>
 
+      {many && (
+        <table className="w-full overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60 text-sm">
+          <thead className="text-left text-xs text-slate-400">
+            <tr>
+              <th className="px-3 py-1.5 font-normal">Díl</th>
+              <th className="px-3 py-1.5 text-right font-normal">Na tabuli</th>
+            </tr>
+          </thead>
+          <tbody>
+            {s.files!.map((f) => (
+              <tr key={f.name} className="border-t border-slate-800">
+                <td className="break-all px-3 py-1.5">{f.name}</td>
+                <td className={`px-3 py-1.5 text-right tabular-nums ${f.placed < f.requested ? "text-amber-300" : ""}`}>
+                  {f.placed}/{f.requested} ks
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
       {result.warnings.length > 0 && (
         <ul className="list-disc space-y-1 rounded-lg border border-amber-700/60 bg-amber-950/60 py-2 pl-7 pr-3 text-sm
                        text-amber-200">
-          {result.warnings.map((w, i) => (
+          {result.warnings.slice(0, 6).map((w, i) => (
             <li key={i}>{w}</li>
           ))}
+          {result.warnings.length > 6 && (
+            <li className="list-none -ml-4">
+              <details>
+                <summary className="cursor-pointer text-amber-300 underline-offset-2 hover:underline">
+                  … a dalších {result.warnings.length - 6} upozornění
+                </summary>
+                <ul className="mt-1 list-disc space-y-1 pl-4">
+                  {result.warnings.slice(6).map((w, i) => (
+                    <li key={i}>{w}</li>
+                  ))}
+                </ul>
+              </details>
+            </li>
+          )}
         </ul>
+      )}
+
+      {(s.open_chains ?? 0) > 0 && (
+        <label className="flex items-start gap-2 rounded-lg border border-red-800/70 bg-red-950/70 px-3 py-2 text-sm text-red-200">
+          <input type="checkbox" checked={openOk} onChange={(e) => setOpenOk(e.target.checked)} className="mt-1 accent-sky-500" />
+          <span>
+            Rozumím, že {s.open_chains} otevřených řetězců z výkresu se nepálí a v programu chybí (červeně v kontrole DXF).
+          </span>
+        </label>
       )}
 
       {!s.tech_matched && (
@@ -463,7 +621,7 @@ function Result({
       <button
         type="button"
         onClick={() => downloadLst(result)}
-        disabled={!s.tech_matched && !confirmed}
+        disabled={(!s.tech_matched && !confirmed) || ((s.open_chains ?? 0) > 0 && !openOk)}
         className="btn-ghost"
       >
         Stáhnout {result.filename}

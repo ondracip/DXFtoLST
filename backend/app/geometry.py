@@ -7,7 +7,7 @@ Kružnice je oblouk s ``|sweep| == 2π`` (začátek = konec).
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import List, Optional, Tuple
 
 Point = Tuple[float, float]
@@ -27,6 +27,7 @@ class Seg:
     r: float = 0.0
     a0: float = 0.0             # úhel počátku [rad]
     sweep: float = 0.0          # znaménkový rozmítnutý úhel [rad]
+    bridge: bool = field(default=False, compare=False)   # můstek: mezera v kresbě, která se nepálí
 
     # ----------------------------------------------------------------- konstruktory
     @staticmethod
@@ -86,8 +87,8 @@ class Seg:
     # ----------------------------------------------------------------- operace
     def reversed(self) -> "Seg":
         if not self.is_arc:
-            return Seg(self.p1, self.p0)
-        return Seg(self.p1, self.p0, self.c, self.r, self.a0 + self.sweep, -self.sweep)
+            return Seg(self.p1, self.p0, bridge=self.bridge)
+        return Seg(self.p1, self.p0, self.c, self.r, self.a0 + self.sweep, -self.sweep, self.bridge)
 
     def translated(self, dx: float, dy: float) -> "Seg":
         c = None if self.c is None else (self.c[0] + dx, self.c[1] + dy)
@@ -97,7 +98,7 @@ class Seg:
         """Rozdělí prvek v parametru t∈(0,1); koncové body zůstávají přesné."""
         m = self.point_at(t)
         if not self.is_arc:
-            return Seg(self.p0, m), Seg(m, self.p1)
+            return Seg(self.p0, m, bridge=self.bridge), Seg(m, self.p1, bridge=self.bridge)
         s1 = self.sweep * t
         first = replace(Seg.arc(self.center, self.r, self.a0, s1), p0=self.p0)
         second = replace(Seg.arc(self.center, self.r, self.a0 + s1, self.sweep - s1), p1=self.p1)
@@ -146,6 +147,10 @@ class Contour:
     @property
     def start(self) -> Point:
         return self.segs[0].p0
+
+    @property
+    def has_bridges(self) -> bool:
+        return any(s.bridge for s in self.segs)
 
     def signed_area(self) -> float:
         """> 0 = proti směru hodinových ručiček (CCW)."""

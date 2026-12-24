@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from .geometry import Contour, Point, Seg
 from .leadin import LeadIn
@@ -54,6 +54,10 @@ class Plan:
     warnings: List[str] = field(default_factory=list)
     order_gain_mm: float = 0.0    # o kolik mm se optimalizací pořadí zkrátily přejezdy
     placements: List[Point] = field(default_factory=list)   # levý spodní roh každého kusu (prázdné = 1 kus v part_x/y)
+    # více různých dílů (seznam DXF): popis každého druhu a druh každého kusu (index do ``types``)
+    types: List[Dict[str, Any]] = field(default_factory=list)
+    part_type: List[int] = field(default_factory=list)
+    part_stats: Dict[int, Any] = field(default_factory=dict)   # kus -> (plocha, těžiště na tabuli)
 
     @property
     def copies(self) -> int:
@@ -68,7 +72,7 @@ class Plan:
 
     @property
     def n_contours(self) -> int:
-        return len(self.operations)
+        return len({o.contour_id for o in self.operations})   # úseky mezi můstky = jedna kontura
 
     @property
     def cut_length(self) -> float:

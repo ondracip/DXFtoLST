@@ -585,10 +585,7 @@ MM,AT,1, 250,1,1,,'AmountMirroredParts'               ,,'',Z
 MM,AT,1, 260,1,1,,'Part Angle In File'                ,,'deg',Z
 MM,AT,1, 500,1,1,,'TRUMPF-Kennung'                    ,,'',Z
 C
-ZA,DA,1
-DA,'{{PROGNAME}}','0','{{PART_ID}}',0,'{{PART_ID}}.geo',{{QTY}},'{{PART_ID}}',{{PART_TIME_MIN4}},
-* {{AREA}},'','1','',{{DIM_X3}},{{DIM_Y3}},1,{{CG_X3}},{{CG_Y3}},{{PART_TIME_MIN4}},{{PART_CUT_LEN}},1,
-* 0,0.00,1
+{{PIP_BLOCK}}
 C
 ENDE_PARTS_IN_PROGRAM
 C

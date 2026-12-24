@@ -33,7 +33,7 @@ export default function DxfCheck({ check }: { check: CheckResult }) {
         role="img"
         aria-label="Náhled kontroly DXF"
         viewBox={`${view.x} ${-(view.y + view.h)} ${view.w} ${view.h}`}
-        className="h-[60vh] min-h-[320px] w-full rounded-xl border border-slate-300 bg-white dark:border-slate-700 dark:bg-slate-900"
+        className="h-[60vh] min-h-[320px] w-full rounded-xl border border-slate-800 bg-slate-950/80"
       >
         <g transform="scale(1,-1)" fill="none" strokeLinejoin="round" strokeLinecap="round">
           {check.ok_paths.map((p, i) => (
@@ -45,6 +45,15 @@ export default function DxfCheck({ check }: { check: CheckResult }) {
           {check.open_paths.map((p, i) => (
             <path key={`n${i}`} d={toPath(p)} stroke={red} strokeWidth={stroke * 2.5} />
           ))}
+          {(check.spur_paths ?? []).map((p, i) => (
+            <path key={`s${i}`} d={toPath(p)} stroke="#fbbf24" strokeWidth={stroke * 2} strokeDasharray={`${stroke * 4} ${stroke * 3}`} />
+          ))}
+          {(check.repaired ?? []).map((g, i) => (
+            <circle key={`r${i}`} cx={g[0]} cy={g[1]} r={stroke * 6} stroke="#34d399" strokeWidth={stroke * 2} />
+          ))}
+          {(check.bridges ?? []).map((g, i) => (
+            <circle key={`b${i}`} cx={g[0]} cy={g[1]} r={stroke * 6} stroke="#fb923c" strokeWidth={stroke * 2} />
+          ))}
           {check.gaps.map((g, i) => (
             <circle key={`g${i}`} cx={g[0]} cy={g[1]} r={stroke * 7} stroke={red} strokeWidth={stroke * 2} />
           ))}
@@ -54,9 +63,11 @@ export default function DxfCheck({ check }: { check: CheckResult }) {
           )}
         </g>
       </svg>
-      <figcaption className="text-xs text-slate-500">
-        Kontrola před převodem: šedě uzavřené kontury, <span className="text-red-400">červeně</span> otevřené řetězce
-        (kroužky = konce s mezerou), duplicity (čárkovaně) a díl větší než tabule (rámeček).
+      <figcaption className="text-xs text-slate-400">
+        Kontrola před převodem: šedě uzavřené kontury, <span className="text-orange-400">oranžově</span> můstky
+        (nepálí se), <span className="text-emerald-400">zeleně</span> spojené mezery,{" "}
+        <span className="text-amber-300">žlutě</span> vynechané přečnívající čáry, <span className="text-red-400">červeně</span>{" "}
+        neopravené otevřené řetězce (kroužky = konce), duplicity (čárkovaně) a díl větší než tabule (rámeček).
       </figcaption>
     </figure>
   );

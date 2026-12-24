@@ -21,7 +21,7 @@ import heapq
 import math
 import time
 from dataclasses import dataclass, replace
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 import shapely
@@ -40,7 +40,7 @@ from .leadin import (
     make_exit_arc,
     make_lead_in,
 )
-from .layout import grid_offsets
+from .layout import grid_offsets, shelf_pack
 from .models import Operation, Plan
 from .ordering import Item, Option, is_valid, optimize
 from .topology import Node, build_topology
@@ -291,6 +291,52 @@ def _around_hull(a: Point, b: Point, hull: BaseGeometry) -> Optional[List[Point]
     return path
 
 
+def _visibility_path(pts: List[Point], probe: BaseGeometry, eps: float) -> Optional[List[Point]]:
+    """Dijkstra ve vizibilitním grafu: pts[0] → pts[1], hrany nesmí vést vnitřkem ``probe``."""
+    n = len(pts)
+    xy = np.asarray(pts, dtype=float)
+    shapely.prepare(probe)
+    best = np.full(n, np.inf)
+    prev = np.full(n, -1)
+    done = np.zeros(n, dtype=bool)
+    best[0] = 0.0
+    heap: List[Tuple[float, int]] = [(0.0, 0)]
+    while heap:
+        d, u = heapq.heappop(heap)
+        if done[u]:
+            continue
+        done[u] = True
+        if u == 1:
+            break
+        cand = np.nonzero(~done)[0]
+        if cand.size == 0:
+            break
+        lens = np.hypot(xy[cand, 0] - xy[u, 0], xy[cand, 1] - xy[u, 1])
+        nd = d + lens
+        better = nd < best[cand]
+        cand, nd = cand[better], nd[better]
+        if cand.size == 0:
+            continue
+        lines = shapely.linestrings(np.stack([np.broadcast_to(xy[u], (cand.size, 2)), xy[cand]], axis=1))
+        hit = shapely.intersects(lines, probe)
+        if hit.any():                      # krátký dotyk do eps se toleruje (stejně jako u přejezdů)
+            idx = np.nonzero(hit)[0]
+            inter = shapely.length(shapely.intersection(lines[idx], probe))
+            hit[idx] = inter > eps
+        for v, dv in zip(cand[~hit], nd[~hit]):
+            best[v], prev[v] = dv, u
+            heapq.heappush(heap, (float(dv), int(v)))
+    if prev[1] < 0:
+        return None
+    path = [pts[1]]
+    i = 1
+    while prev[i] >= 0:
+        i = int(prev[i])
+        path.append(pts[i])
+    path.reverse()
+    return path
+
+
 class Router:
     """Eviduje vyříznuté plochy a plánuje přejezdy, které je nepřejíždějí."""
 
@@ -320,8 +366,9 @@ class Router:
         """Zóna i-té vyříznuté plochy pro přejezd s koncovými body ``ends``.
 
         U vyříznuté DÍRY je koncový bod uvnitř zóny v pořádku (hlava je právě v díře). U vyříznutého OBRYSU
-        (celého dílu) hlava končí těsně vně dílu, tedy uvnitř odstupové zóny – díl samotný ale přejet nesmí.
-        Zóna se proto zmenší tak, aby koncové body zůstaly vně, a přejezd přes siluetu dílu zůstane zakázaný.
+        (celého dílu) hlava končí na hraně dílu nebo těsně vedle, tedy uvnitř odstupové zóny. Ze zóny se proto
+        vyřízne jen malé kolečko kolem koncového bodu (hlava z něj vyjede ven); jinde odstup zůstává,
+        takže objížďka nevede po hraně dílu.
         """
         z = self.zones[i]
         if not self.outer[i]:
@@ -329,8 +376,8 @@ class Router:
         inside = [e for e in ends if z.contains(e)]
         if not inside:
             return z
-        d = min(self.cores[i].distance(e) for e in inside)
-        return self.cores[i].buffer(0.5 * d, 4) if d > 1e-9 else self.cores[i]
+        r = 1.2 * self.cfg.route_clearance + 0.5
+        return z.difference(unary_union([e.buffer(r, 8) for e in inside]))
 
     def _blockers(self, pts: List[Point]) -> List[int]:
         if self.tree is None:
@@ -353,8 +400,8 @@ class Router:
         if not blockers:
             return [a, b], False
         chosen: Set[int] = set(blockers)
+        ends = [ShPoint(a), ShPoint(b)]
         for _ in range(self.cfg.route_max_depth):
-            ends = [ShPoint(a), ShPoint(b)]
             hull = unary_union([self._zone(i, ends) for i in chosen]).convex_hull
             path = _around_hull(a, b, hull)
             if path is None:
@@ -363,8 +410,53 @@ class Router:
             if not more:
                 return path, False
             chosen.update(more)
+        # konvexní obálka nestačí (bod je mezi výpalky / v zálivu dílu) → cesta mezerami mezi výpalky
+        path = self._gap_route(a, b)
+        if path is not None:
+            return path, False
         return [a, b], True
 
+    def _gap_route(self, a: Point, b: Point) -> Optional[List[Point]]:
+        """Nejkratší přejezd mezerami mezi vyříznutými plochami (vizibilitní graf nad jejich zónami).
+
+        Hledá se nejdřív v okolí spojnice a–b, pak v širším; zóny se zjednoduší, aby graf zůstal malý.
+        """
+        if self.tree is None:
+            return None
+        ends = [ShPoint(a), ShPoint(b)]
+        span = dist(a, b)
+        for grow in (max(50.0, 0.5 * span), max(200.0, 1.5 * span), 1e7):
+            win = box(min(a[0], b[0]) - grow, min(a[1], b[1]) - grow, max(a[0], b[0]) + grow, max(a[1], b[1]) + grow)
+            polys = []
+            for i in self.tree.query(win, predicate="intersects"):
+                i = int(i)
+                z = self._zone(i, ends)
+                if not self.outer[i] and (z.contains(ends[0]) or z.contains(ends[1])):
+                    continue
+                polys.append(z)
+            if not polys:
+                return [a, b]
+            obst = unary_union(polys).simplify(0.3)
+            if obst.contains(ends[0]) or obst.contains(ends[1]):
+                return None
+            probe = obst.buffer(-1e-3)
+            if probe.is_empty:
+                return [a, b]
+            pts: List[Point] = [a, b]
+            geoms = getattr(obst, "geoms", [obst])
+            for g in geoms:
+                if g.geom_type != "Polygon":
+                    continue
+                for ring in [g.exterior, *g.interiors]:
+                    for x, y in list(ring.coords)[:-1]:
+                        if win.contains(ShPoint(x, y)):
+                            pts.append((float(x), float(y)))
+            if len(pts) > 1500:
+                continue
+            path = _visibility_path(pts, probe, self.cfg.cross_eps)
+            if path is not None:
+                return path
+        return None
 
 # ===================================================================== plánovač
 class _Planner:
@@ -513,6 +605,60 @@ class _Planner:
         return None
 
     # ---------------------------------------------------------------- hlavní smyčka
+    # ---------------------------------------------------------------- můstky
+    def _split_bridged(self, ops: List[Operation]) -> List[Operation]:
+        """Kontura s můstky se pálí po úsecích: každý úsek mezi můstky má vlastní propal a nájezd z odpadu,
+        bez přesahu a výjezdu (přesah by můstek přepálil). Můstky samotné se nepálí."""
+        out: List[Operation] = []
+        angle = math.radians(self.cfg.lead.arc_angle_deg)
+        variants = self.cfg.lead.variants()
+        for op in ops:
+            if not op.contour.has_bridges:
+                out.append(op)
+                continue
+            segs = op.contour.segs
+            b0 = next(i for i, sg in enumerate(segs) if sg.bridge)
+            seq = segs[b0 + 1:] + segs[:b0 + 1]
+            pieces: List[List[Seg]] = []
+            cur_piece: List[Seg] = []
+            for sg in seq:
+                if sg.bridge:
+                    if cur_piece:
+                        pieces.append(cur_piece)
+                    cur_piece = []
+                else:
+                    cur_piece.append(sg)
+            if cur_piece:
+                pieces.append(cur_piece)
+            if not pieces:
+                continue
+            # začni úsekem, ve kterém plánovač zvolil začátek řezu (S leží na začátku rotované kontury)
+            first = next((k for k, pc in enumerate(pieces) if any(sg.p0 == op.start for sg in pc)), 0)
+            pieces = pieces[first:] + pieces[:first]
+            reg = self.regions[op.contour_id]
+            prev_end: Optional[Point] = None
+            for k, pc in enumerate(pieces):
+                S, t = pc[0].p0, pc[0].tangent_at(0.0)
+                lead = None
+                for pl, al, r in variants:
+                    cand = make_lead_in(S, t, pl, al, r, angle)
+                    if _lead_in_ok(cand, reg, self.cfg.lead):
+                        lead = cand
+                        break
+                if lead is None:
+                    pl, al, r = variants[-1]
+                    lead = make_lead_in(S, t, pl, al, r, angle)
+                    self.warnings.append("Úsek mezi můstky nemá místo na plný nájezd – použit nejkratší, zkontrolujte.")
+                if k == 0:
+                    travel = list(op.travel[:-1]) + [lead.pierce] if op.travel else [lead.pierce]
+                else:
+                    travel = [prev_end, lead.pierce]
+                piece = Contour(pc, op.contour.id)
+                out.append(replace(op, contour=piece, lead_in=lead, overcut=[], exit_arc=None, travel=travel,
+                                   start=S, end=pc[-1].p1, lifted=op.lifted if k == 0 else False))
+                prev_end = pc[-1].p1
+        return out
+
     def run(self) -> List[Operation]:
         ops: List[Operation] = []
         cur: Point = (self.cfg.plan.start_x, self.cfg.plan.start_y)
@@ -550,6 +696,7 @@ class _Planner:
                 for op, _c in res:
                     ops.append(op)
                 cur = res[-1][0].end
+        ops = self._split_bridged(ops)
         for k, op in enumerate(ops, 1):
             op.number = k
             if op.lifted and k > 1:
@@ -605,14 +752,64 @@ def plan_cutting(contours: List[Contour], settings: Settings) -> Plan:
     except ValueError as e:
         raise PlanError(str(e)) from e
     all_contours = [c.translated(dx, dy) if (dx or dy) else c for dx, dy in offsets for c in shifted]
+    cells = [(sh.margin + dx, sh.margin + dy, sh.margin + dx + w, sh.margin + dy + h) for dx, dy in offsets]
+    plan = _plan_cells(all_contours, cells, settings, warnings, check_fit=True)
+    plan.placements = [(plan.part_x + dx, plan.part_y + dy) for dx, dy in offsets] if qty > 1 else []
+    return plan
 
+
+def plan_multi(items: List[Tuple[str, List[Contour], int]], settings: Settings) -> Tuple[Plan, List[int]]:
+    """Více různých dílů (seznam DXF s počty kusů) na jedné tabuli.
+
+    Díly se rozloží po řadách (``shelf_pack``); co se nevejde, se vynechá. Vrací (plán, počet umístěných kusů
+    každého dílu).
+    """
+    sh = settings.sheet
+    warnings: List[str] = spacing_warnings(replace(settings, quantity=2))
+    norm: List[Tuple[List[Contour], float, float]] = []
+    for _name, cs, _q in items:
+        bb = [c.bounds(settings.sample_tol) for c in cs]
+        minx, miny = min(b[0] for b in bb), min(b[1] for b in bb)
+        maxx, maxy = max(b[2] for b in bb), max(b[3] for b in bb)
+        norm.append(([c.translated(-minx, -miny) for c in cs], maxx - minx, maxy - miny))
+    placed = shelf_pack([(w, h, q) for (_c, w, h), (_n, _cs, q) in zip(norm, items)],
+                        sh.x, sh.y, sh.margin, settings.part_gap)
+    if not placed:
+        raise PlanError("Na tabuli se nevejde ani jeden kus.")
+    # pořadí kusů: odspodu, zleva (jako mřížka u jednoho dílu)
+    placed.sort(key=lambda p: (round(p[2], 3), p[1]))
+    counts = [0] * len(items)
+    all_contours: List[Contour] = []
+    cells = []
+    for i, x, y in placed:
+        cs, w, h = norm[i]
+        counts[i] += 1
+        all_contours += [c.translated(x, y) for c in cs]
+        cells.append((x, y, x + w, y + h))
+    plan = _plan_cells(all_contours, cells, settings, warnings, check_fit=False)
+    plan.placements = [(x, y) for _i, x, y in placed]
+    plan.part_type = [i for i, _x, _y in placed]
+    plan.types = []
+    for k, ((name, _cs, _q), (_ncs, w, h)) in enumerate(zip(items, norm)):
+        info: Dict[str, Any] = {"name": name, "w": w, "h": h, "area": 0.0, "cg": (0.5 * w, 0.5 * h)}
+        if k in plan.part_type:
+            j = plan.part_type.index(k)
+            area, (cx, cy) = plan.part_stats[j + 1]
+            px, py = plan.placements[j]
+            info.update(area=area, cg=(cx - px, cy - py))
+        plan.types.append(info)
+    return plan, counts
+
+
+def _plan_cells(all_contours: List[Contour], cells, settings: Settings, warnings: List[str],
+                check_fit: bool) -> Plan:
+    """Společná část plánování: topologie, číslo kusu podle buňky, plánovač a souhrn prvního kusu."""
+    sh = settings.sheet
     nodes = build_topology(all_contours, settings.sample_tol, warnings)
     if not nodes:
         raise PlanError("Po zpracování nezůstala žádná platná kontura.")
-    roots = [n for n in nodes if n.parent is None]
 
-    # číslo kusu každé kontury = buňka mřížky, do které padá střed jejího obalu
-    cells = [(sh.margin + dx, sh.margin + dy, sh.margin + dx + w, sh.margin + dy + h) for dx, dy in offsets]
+    # číslo kusu každé kontury = buňka, do které padá střed jejího obalu
     eps = 1e-6
     part_of: Dict[int, int] = {}
     for n in nodes:
@@ -629,7 +826,7 @@ def plan_cutting(contours: List[Contour], settings: Settings) -> Plan:
     pminy = min(n.polygon.bounds[1] for n in first_roots)
     pmaxx = max(n.polygon.bounds[2] for n in first_roots)
     pmaxy = max(n.polygon.bounds[3] for n in first_roots)
-    if pmaxx + sh.margin > sh.x or pmaxy + sh.margin > sh.y:
+    if check_fit and (pmaxx + sh.margin > sh.x or pmaxy + sh.margin > sh.y):
         warnings.append(
             f"Díl ({pmaxx - pminx:.1f} × {pmaxy - pminy:.1f} mm) se i s odsazením {sh.margin:.0f} mm "
             f"nevejde na tabuli {sh.x:.0f} × {sh.y:.0f} mm."
@@ -639,17 +836,19 @@ def plan_cutting(contours: List[Contour], settings: Settings) -> Plan:
     planner = _Planner(nodes, settings, sheet_inner, warnings, part_of)
     ops = planner.run()
 
-    # plocha a těžiště jednoho dílu (obrysy +, díry −)
-    area = cx = cy = 0.0
-    for n in first:
+    # plocha a těžiště každého kusu (obrysy +, díry −)
+    stats: Dict[int, List[float]] = {}
+    for n in nodes:
         a = abs(n.contour.signed_area()) * (1.0 if n.kind == "outer" else -1.0)
         c = n.polygon.centroid
-        area += a
-        cx += a * c.x
-        cy += a * c.y
-    centroid = (cx / area, cy / area) if abs(area) > 1e-9 else (pminx, pminy)
+        st = stats.setdefault(part_of[n.id], [0.0, 0.0, 0.0])
+        st[0] += a
+        st[1] += a * c.x
+        st[2] += a * c.y
+    area, sx, sy = stats.get(1, [0.0, 0.0, 0.0])
+    centroid = (sx / area, sy / area) if abs(area) > 1e-9 else (pminx, pminy)
 
-    return Plan(
+    plan = Plan(
         operations=ops,
         sheet_x=sh.x,
         sheet_y=sh.y,
@@ -660,6 +859,9 @@ def plan_cutting(contours: List[Contour], settings: Settings) -> Plan:
         part_area=area,
         centroid=centroid,
         warnings=warnings,
-        placements=[(pminx + dx, pminy + dy) for dx, dy in offsets] if qty > 1 else [],
+        placements=[],
         order_gain_mm=planner.order_gain,
     )
+    plan.part_stats = {k: (v[0], (v[1] / v[0], v[2] / v[0]) if abs(v[0]) > 1e-9 else (0.0, 0.0))
+                       for k, v in stats.items()}
+    return plan

@@ -280,6 +280,13 @@ def _load(name: str) -> str:
     return (TEMPLATE_DIR / name).read_bytes().decode(ENCODING)
 
 
+def _used_y(plan: Plan) -> float:
+    """Horní hrana nejvyššího kusu na tabuli."""
+    if plan.types:
+        return max(y + plan.types[t]["h"] for (_x, y), t in zip(plan.positions, plan.part_type))
+    return max(y for _, y in plan.positions) + plan.part_h
+
+
 def build_context(plan: Plan, meta: JobMeta, settings: Settings, nc_bytes: int, t: Dict[str, float]) -> Dict[str, str]:
     sh = settings.sheet
     prof, _ = profile_for(settings.tech.profile_thickness)
@@ -290,12 +297,50 @@ def build_context(plan: Plan, meta: JobMeta, settings: Settings, nc_bytes: int, 
     cut_len = plan.cut_length                      # celý program
     part_cut_len = cut_len / n
     gas = t["cut_s"] * settings.tech.gas_l_per_s
-    pos_rows = "\n".join(
-        f"DA,{k},'{meta.program_name}','{meta.part_id}',{px:.2f},{py:.2f},{plan.part_w:.2f},{plan.part_h:.2f},0.00,"
-        f"{plan.centroid[0] - plan.part_x + px:.2f},{plan.centroid[1] - plan.part_y + py:.2f},0,\n"
-        f"* 0,'','',1,'1',1,0,-1,1"
-        for k, (px, py) in enumerate(plan.positions, start=1)
-    )
+    if plan.types:
+        # více různých dílů: řádky podle druhu dílu (PARTS_IN_PROGRAM) a podle kusu (POS, PARTORDER)
+        ids = [t["id"] for t in plan.types]
+        pos = []
+        for k, ((px, py), ti) in enumerate(zip(plan.positions, plan.part_type), start=1):
+            ty = plan.types[ti]
+            pos.append(
+                f"DA,{k},'{meta.program_name}','{ids[ti]}',{px:.2f},{py:.2f},{ty['w']:.2f},{ty['h']:.2f},0.00,"
+                f"{ty['cg'][0] + px:.2f},{ty['cg'][1] + py:.2f},0,\n"
+                f"* 0,'','',1,'{ti + 1}',{ti + 1},0,-1,1"
+            )
+        pos_rows = "\n".join(pos)
+        order = [f"DA,{k},'{meta.job}_01','{ids[ti]}','{meta.job}_{ids[ti]}','0020'"
+                 for k, ti in enumerate(plan.part_type, start=1)]
+        partorder_block = f"ZA,DA,{len(order)}\n" + "\n".join(order)
+        pip = []
+        used = sorted(set(plan.part_type))
+        for ti in used:
+            ty = plan.types[ti]
+            parts = [k for k, x in enumerate(plan.part_type, start=1) if x == ti]
+            k0 = parts[0]
+            pmin = estimate_times(plan, settings.tech, part=k0)["total_s"] / 60.0
+            plen = sum(o.cut_length for o in plan.ops_of(k0))
+            pip.append(
+                f"DA,'{meta.program_name}','0','{ids[ti]}',0,'{ids[ti]}.geo',{len(parts)},'{ids[ti]}',{pmin:.4f},\n"
+                f"* {ty['area']:.2f},'','{ti + 1}','',{ty['w']:.3f},{ty['h']:.3f},1,{ty['cg'][0]:.3f},{ty['cg'][1]:.3f},"
+                f"{pmin:.4f},{plen:.2f},{ti + 1},\n* 0,0.00,1"
+            )
+        pip_block = f"ZA,DA,{len(pip)}\n" + "\n".join(pip)
+    else:
+        pos_rows = "\n".join(
+            f"DA,{k},'{meta.program_name}','{meta.part_id}',{px:.2f},{py:.2f},{plan.part_w:.2f},{plan.part_h:.2f},0.00,"
+            f"{plan.centroid[0] - plan.part_x + px:.2f},{plan.centroid[1] - plan.part_y + py:.2f},0,\n"
+            f"* 0,'','',1,'1',1,0,-1,1"
+            for k, (px, py) in enumerate(plan.positions, start=1)
+        )
+        partorder_block = f"ZA,DA,1\nDA,1,'{meta.job}_01','{meta.part_id}','{meta.job}_{meta.part_id}','0020'"
+        pip_block = (
+            f"ZA,DA,1\nDA,'{meta.program_name}','0','{meta.part_id}',0,'{meta.part_id}.geo',{n},'{meta.part_id}',"
+            f"{part_min:.4f},\n"
+            f"* {plan.part_area:.2f},'','1','',{plan.part_w:.3f},{plan.part_h:.3f},1,"
+            f"{plan.centroid[0] - plan.part_x:.3f},{plan.centroid[1] - plan.part_y:.3f},{part_min:.4f},{part_cut_len:.2f},1,\n"
+            f"* 0,0.00,1"
+        )
     return {
         "JOB": meta.job,
         "PART_ID": meta.part_id,
@@ -330,7 +375,7 @@ def build_context(plan: Plan, meta: JobMeta, settings: Settings, nc_bytes: int, 
         "POS_Y": f"{plan.part_y:.2f}",
         "THICK2": f"{sh.thickness:.2f}",
         "SHEET_X2": f"{sh.x:.2f}",
-        "USED_Y2": f"{max(y for _, y in plan.positions) + plan.part_h + sh.used_y_offset:.2f}",
+        "USED_Y2": f"{_used_y(plan) + sh.used_y_offset:.2f}",
         "SHEET_Y2": f"{sh.y:.2f}",
         "MATERIAL": sh.material,
         "DENSITY3": f"{sh.density:.3f}",
@@ -344,6 +389,8 @@ def build_context(plan: Plan, meta: JobMeta, settings: Settings, nc_bytes: int, 
         "QTY_P": f"{n}P",
         "SP_RANGE": "SP1" if n == 1 else f"SP1-SP{n}",
         "POS_ROWS": pos_rows,
+        "PARTORDER_BLOCK": partorder_block,
+        "PIP_BLOCK": pip_block,
         "POS_COUNT": str(n),
         "REMNANT_S": "0.00",
         "CONSUMPTION_N": "1",

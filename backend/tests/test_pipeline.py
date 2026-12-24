@@ -395,3 +395,121 @@ def test_thick_plate_process_like_trutops(t: int) -> None:
         arc = next(m for m in moves if m.center)
         assert math.dist(arc.p0, arc.center) == pytest.approx(radius, abs=2e-3)
         assert moves[-1].p1 == pytest.approx(arc.p1, abs=2e-3)          # konec řezu = začátek kontury
+
+
+# ============================================================================== oprava kresby a jednotky
+def _plan_ops(content: bytes, over):
+    from app.chain import build_contours
+    cfg = DEFAULT_SETTINGS.with_overrides(over)
+    cs, _o, _s, _b, _w = build_contours(read_dxf(content).segs, cfg.join_tol, cfg.repair_gap, cfg.gap_mode == "bridge")
+    return plan_cutting(cs, cfg).operations
+
+
+def _ring_with_gaps(m) -> None:
+    """Obrys 200×100 a díra R30 rozdělená na 4 oblouky s mezerami 1 mm + 4 radiální čárky dovnitř."""
+    m.add_lwpolyline([(0, 0), (200, 0), (200, 100), (0, 100)], format="xy", close=True)
+    c, r = (60.0, 50.0), 30.0
+    gap = math.degrees(1.0 / r)
+    for k in range(4):
+        a0 = k * 90 + gap / 2
+        a1 = (k + 1) * 90 - gap / 2
+        m.add_arc(c, r, a0, a1)
+        a = math.radians(a0)
+        m.add_line((c[0] + r * math.cos(a), c[1] + r * math.sin(a)),
+                   (c[0] + (r - 8) * math.cos(a), c[1] + (r - 8) * math.sin(a)))
+
+
+def test_small_gaps_are_kept_as_bridges_by_default() -> None:
+    r = convert_dxf(_dxf_bytes(_ring_with_gaps), "ring.dxf", {"thickness": 5})
+    assert r.stats["holes"] == 1 and r.stats["outlines"] == 1
+    assert any("Nalezeno 4 můstků" in w for w in r.warnings)
+    assert any("přečnívajících" in w for w in r.warnings)
+    pieces = [o for o in r.preview["ops"] if o["kind"] == "inner"]
+    assert len(pieces) == 4                      # 4 úseky, každý s vlastním propalem
+    plan_ops = _plan_ops(_dxf_bytes(_ring_with_gaps), {"thickness": 5})
+    inner = [o for o in plan_ops if o.kind == "inner"]
+    assert all(not o.overcut and o.exit_arc is None for o in inner)   # přesah by přepálil můstek
+    c = (60.0 + 0, 50.0)
+    for o in inner:                              # úsek končí 0,5 mm před středem mezery (mezera 1 mm)
+        assert not any(sg.bridge for sg in o.contour.segs)
+    # mezi koncem úseku a začátkem dalšího zůstává mezera 1 mm
+    ends = sorted(o.contour.segs[-1].p1 for o in inner)
+    starts = sorted(o.contour.segs[0].p0 for o in inner)
+    gaps = [min(math.dist(e, s_) for s_ in starts) for e in ends]
+    assert all(abs(g - 1.0) < 0.05 for g in gaps)
+
+
+def test_small_gaps_can_be_joined() -> None:
+    r = convert_dxf(_dxf_bytes(_ring_with_gaps), "ring.dxf", {"thickness": 5, "gap_mode": "join"})
+    assert r.stats["holes"] == 1
+    assert any("Opraveno 4 mezer" in w for w in r.warnings)
+    assert len([o for o in r.preview["ops"] if o["kind"] == "inner"]) == 1
+
+
+def test_gap_repair_can_be_disabled() -> None:
+    r = convert_dxf(_dxf_bytes(_ring_with_gaps), "ring.dxf", {"thickness": 5, "repair_gap": 0})
+    assert r.stats["holes"] == 0
+    assert any("otevřených řetězců" in w for w in r.warnings)
+
+
+def test_large_gap_is_not_bridged() -> None:
+    def build(m):
+        m.add_lwpolyline([(0, 0), (200, 0), (200, 100), (0, 100)], format="xy", close=True)
+        m.add_line((50, 20), (90, 20))
+        m.add_line((90, 20), (90, 60))
+        m.add_line((90, 60), (50, 60))
+        m.add_line((50, 60), (50, 25))          # mezera 5 mm > 2 mm
+
+    r = convert_dxf(_dxf_bytes(build), "gap.dxf", {"thickness": 5})
+    assert r.stats["holes"] == 0
+    assert any("otevřených řetězců" in w for w in r.warnings)
+
+
+def test_units_are_always_millimetres() -> None:
+    def build(m):
+        m.add_lwpolyline([(0, 0), (100, 0), (100, 60), (0, 60)], format="xy", close=True)
+
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 6             # metry – přesto se bere jako mm
+    build(doc.modelspace())
+    buf = io.StringIO()
+    doc.write(buf)
+    dxf = read_dxf(buf.getvalue().encode("cp1252"))
+    assert not dxf.warnings
+    xs = [p for s in dxf.segs for p in (s.p0[0], s.p1[0])]
+    assert max(xs) - min(xs) == pytest.approx(100)
+
+
+# ============================================================================== více DXF na jedné tabuli
+def _rect(w, h):
+    return lambda m: m.add_lwpolyline([(0, 0), (w, 0), (w, h), (0, h)], format="xy", close=True)
+
+
+def test_many_dxf_on_one_sheet_and_shortfall_reported() -> None:
+    from app.pipeline import convert_many
+    files = [("A.dxf", _dxf_bytes(_rect(1000, 500)), 2), ("B.dxf", _dxf_bytes(_plate_with_hole), 3),
+             ("C.dxf", _dxf_bytes(_rect(3000, 900)), 2)]
+    r = convert_many(files, {"thickness": 5, "sheet_x": 3650, "sheet_y": 1500})
+    placed = {f["name"]: f["placed"] for f in r.stats["files"]}
+    assert placed["C.dxf"] == 1 and placed["A.dxf"] >= 1
+    assert r.warnings[0].startswith("Na tabuli se vešlo jen")
+    text = r.lst.decode("cp1250")
+    assert "'A'" in text and "'C'" in text                      # druhy dílů v PARTS_IN_PROGRAM
+    n = r.stats["copies"]
+    assert text.count("TC_PART_END(") == n + 1                  # každý kus + konec (-1)
+    # kusy se nepřekrývají
+    parts = r.preview["parts"]
+    for i in range(len(parts)):
+        for j in range(i + 1, len(parts)):
+            a, b = parts[i], parts[j]
+            assert (a["x"] + a["w"] <= b["x"] + 1e-6 or b["x"] + b["w"] <= a["x"] + 1e-6
+                    or a["y"] + a["h"] <= b["y"] + 1e-6 or b["y"] + b["h"] <= a["y"] + 1e-6)
+
+
+def test_shelf_pack_keeps_margin_and_gap() -> None:
+    from app.layout import shelf_pack
+    out = shelf_pack([(100, 50, 5), (200, 80, 1)], 400, 300, 10, 5)
+    assert len(out) == 6
+    for i, x, y in out:
+        w, h = [(100, 50), (200, 80)][i]
+        assert x >= 10 and y >= 10 and x + w <= 390 and y + h <= 290

@@ -45,6 +45,9 @@ export interface Stats {
   sheet_x_mm: number;
   sheet_y_mm: number;
   tech_matched: boolean;          // false = technologie v LST odpovídá jen 5 mm St37-50
+  open_chains?: number;          // neuzavřené řetězce z DXF, které se nepálí
+  files?: { name: string; requested: number; placed: number }[];   // seznam více DXF
+  requested?: number;
   effective: Record<string, number>; // skutečně použité nájezdy / výjezdy / odstupy
 }
 
@@ -63,6 +66,8 @@ export interface ConvertParams {
   sheet_x?: number;
   sheet_y?: number;
   part_gap?: number;
+  repair_gap?: number;
+  gap_mode?: "bridge" | "join";
   overcut?: number;
   out_arc_radius?: number;
   pierce_len?: number;
@@ -92,10 +97,13 @@ export interface CheckIssue {
 export interface CheckResult {
   ok: boolean;
   issues: CheckIssue[];
-  counts: { contours: number; open: number; duplicates: number };
+  counts: { contours: number; open: number; duplicates: number; repaired?: number; spurs?: number };
   ok_paths: Pt[][];
   open_paths: Pt[][];
   dup_paths: Pt[][];
+  spur_paths?: Pt[][];
+  repaired?: Pt[];
+  bridges?: Pt[];
   gaps: Pt[];
   bbox: [number, number, number, number] | null;
   oversize: boolean;
