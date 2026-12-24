@@ -37,9 +37,13 @@ def thickness_rules(t: float) -> Dict[str, float]:
         "pierce_len": measured["pierce_len"],
         "approach_len": measured["approach_len"],
         "arc_radius": measured["arc_radius"],
-        "overcut": _r(max(0.5, 0.2 * t)),
+        # přesah: u silného plechu (10–30 mm) TruTops končí řez přesně v bodě startu (změřeno: 0 mm)
+        "overcut": _r(measured["overcut"]) if "overcut" in measured else _r(max(0.5, 0.2 * t)),
         "out_arc_radius": measured["out_arc_radius"],
-        "pierce_clearance": _r(max(1.5, 0.4 * t)),
+        # odstup propalu od hrany: 0,4 × tloušťka, ale nejvýš 90 % délky nájezdu – jinak by
+        # od 20 mm (8 mm odstup proti 7,5 mm nájezdu) nešel žádný nájezd a použil by se nouzový
+        "pierce_clearance": _r(min(max(1.5, 0.4 * t),
+                                   0.9 * (measured["pierce_len"] + measured["approach_len"]))),
         "line_clearance": _r(max(0.25, 0.05 * t)),
         "min_segment_len": _r(max(4.0, 0.8 * t)),
         "route_clearance": _r(max(3.0, 0.6 * t)),
@@ -65,7 +69,7 @@ class TechConfig:
     table: str = "ST050MD0-N2S0-30-2"   # název technologické tabulky (LTT_STAMM)
     profile_thickness: float = 5.0      # tloušťka profilu z profiles.json, ze kterého tabulka pochází
     # postup: sprint (2–5 mm, N2) | evap_sprint (6–8 mm, O2: předchozí průjezd ABDAMPFEN + SprintLine)
-    #         | evap_einst (10–30 mm, O2: ABDAMPFEN + EINST/SCHN; negeneruje se)
+    #         | evap_einst (10–30 mm, O2: průjezd ABDAMPFEN, propal EINST/SCHN, od 20 mm předřez VORSCHNITT)
     process: str = "sprint"
     cut_speed_mpm: float = 4.7          # SCHN-GR-N rychlost [m/min] z LTT_STAMM
     evap_speed_mpm: float = 15.0        # ABDA rychlost průjezdu odpaření [m/min] (jen postup evap_*)
@@ -79,6 +83,13 @@ class TechConfig:
     off_cmd: str = "TC_LASER_OFF(3);SprintLine_ENDE"
     abd_cmd: str = 'TC_LASER_ON(11,"{table}",0,400);ABDAMPFEN_SprintLine'   # odpaření okují před řezem (6–8 mm)
     abd_off_cmd: str = "TC_LASER_OFF(3);ABDAMPFEN-ENDE_SprintLine"
+    # silný plech (evap_einst) – podle programů TruTops 10–30 mm:
+    einst_cmd: str = 'TC_LASER_ON(1,"{table}",10,100);EINST/SCHN'   # propal + řez přímky nájezdu
+    precut_len: float = 0.0             # předřez po přímce nájezdu tam a zpět [mm] (20 mm: 6, 25–30 mm: 8)
+    precut_cmd: str = "F282000;VORSCHNITT"
+    after_precut_cmd: str = ""          # po předřezu, např. TC_LASER_ON(5,"{table}",0,110)
+    ltt2_cmd: str = ""                  # přechod na řeznou technologii po přímce nájezdu (12–25 mm)
+    einst_off_cmd: str = "TC_LASER_OFF(1);SCHNEIDENENDE"
 
 
 @dataclass(frozen=True)
@@ -143,13 +154,13 @@ class Settings:
 
     @property
     def tech_matched(self) -> bool:
-        """Technologie v LST odpovídá zadané tloušťce: známý profil (2–8 mm) a postup, který se generuje.
+        """Technologie v LST odpovídá zadané tloušťce: známý profil a postup, který se generuje.
 
-        Silnější plech (10–30 mm, kyslík) má v TruTops jiný postup (ABDAMPFEN + EINST/SCHN) – tabulka
-        se do LST vloží správná, ale NC program se zatím generuje postupem pro tenký plech.
+        Generují se všechny tři postupy: sprint (2–5 mm), evap_sprint (6–8 mm) a evap_einst (10–30 mm,
+        ABDAMPFEN + EINST/SCHN, od 20 mm předřez) podle programů TruTops.
         """
         return abs(self.sheet.thickness - self.tech.profile_thickness) < 1e-9 and self.tech.process in (
-            "sprint", "evap_sprint")
+            "sprint", "evap_sprint", "evap_einst")
 
     def tech_note(self) -> str:
         """Text varování, když technologie v LST neodpovídá zadané tloušťce (prázdný řetězec = vše sedí)."""
@@ -190,7 +201,18 @@ class Settings:
             prof, _exact = profile_for(float(m["thickness"]))
             tech = replace(tech, table=prof.table, cut_speed_mpm=prof.cut_speed_mpm, evap_speed_mpm=prof.evap_speed_mpm,
                            profile_thickness=prof.thickness, process=prof.process)
-            sheet_over["material"] = f"St37-{int(round(float(m['thickness']) * 10))}"  # type: ignore[assignment]
+            if prof.einst:
+                e = prof.einst
+                tech = replace(
+                    tech,
+                    einst_cmd=f'TC_LASER_ON(1,"{{table}}",{e["einst"]});EINST/SCHN',
+                    precut_len=float(e.get("precut") or 0.0),
+                    after_precut_cmd=(f'TC_LASER_ON(5,"{{table}}",{e["after_precut"]})' if e.get("after_precut") else ""),
+                    ltt2_cmd='TC_LASER_ON(5,"{table}",0,100);LTT2' if e.get("ltt2_after_line") else "",
+                )
+            # materiál vždy podle profilu, ze kterého je tabulka (u neznámé tloušťky třeba 7 mm -> St37-80),
+            # jinak by deska nesla materiál, který TruTops nezná, a nesouhlasila s tabulkou
+            sheet_over["material"] = prof.material  # type: ignore[assignment]
         if "sheet_x" in m:
             sheet_over["x"] = float(m["sheet_x"])
         if "sheet_y" in m:

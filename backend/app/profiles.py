@@ -12,7 +12,7 @@ import json
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 DATA = Path(__file__).parent / "data" / "profiles.json"
 LTT_DIR = Path(__file__).parent / "templates" / "ltt"
@@ -32,7 +32,8 @@ class Profile:
     nozzle: str
     sheet_tol: Tuple[float, ...]       # tolerance +, tolerance -, přepínač odpaření, poloměr odpaření, dynamika
     lead_in_row: str
-    lead: Optional[Dict[str, float]]   # změřeno z NC (jen u postupu sprint)
+    lead: Optional[Dict[str, float]]   # nájezd změřený z NC programů TruTops
+    einst: Optional[Dict[str, Any]] = None   # postup evap_einst: parametry EINST, předřez, přechod na LTT2
 
 
 @lru_cache(maxsize=1)
@@ -44,7 +45,7 @@ def all_profiles() -> List[Profile]:
             material=v["material"], cut_speed_mpm=float(v["cut_speed_mpm"]),
             evap_speed_mpm=float(v["evap_speed_mpm"]), power_w=int(v["power_w"]),
             nozzle=v["nozzle"], sheet_tol=tuple(v["sheet_tol"]), lead_in_row=v["lead_in_row"],
-            lead=v.get("lead"),
+            lead=v.get("lead"), einst=v.get("einst"),
         )
         for v in raw.values()
     ]
@@ -73,7 +74,11 @@ def interpolated_lead(t: float) -> Dict[str, float]:
         if a.thickness <= t <= b.thickness:
             f = (t - a.thickness) / (b.thickness - a.thickness)
             la, lb = a.lead or {}, b.lead or {}
-            return {k: round(la[k] + f * (lb[k] - la[k]), 2) for k in LEAD_KEYS}
+            out = {k: round(la[k] + f * (lb[k] - la[k]), 2) for k in LEAD_KEYS}
+            near = a if f < 0.5 else b                       # přesah podle bližšího profilu (silný plech: 0)
+            if "overcut" in (near.lead or {}):
+                out["overcut"] = (near.lead or {})["overcut"]
+            return out
     return {}
 
 

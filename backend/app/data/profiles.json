@@ -292,7 +292,21 @@
    4.0,
    2.0
   ],
-  "evap_speed_mpm": 15.0
+  "evap_speed_mpm": 15.0,
+  "lead": {
+   "pierce_len": 6.0,
+   "approach_len": 0.0,
+   "arc_radius": 0.6,
+   "out_arc_radius": 0.0,
+   "overcut": 0.0
+  },
+  "einst": {
+   "einst": "10,100",
+   "precut": 0.0,
+   "after_precut": null,
+   "ltt2_after_line": false,
+   "nc_source": "12604096, 12604504, 12604505"
+  }
  },
  "12": {
   "thickness": 12.0,
@@ -329,7 +343,21 @@
    4.0,
    2.0
   ],
-  "evap_speed_mpm": 15.0
+  "evap_speed_mpm": 15.0,
+  "lead": {
+   "pierce_len": 6.0,
+   "approach_len": 0.0,
+   "arc_radius": 0.7,
+   "out_arc_radius": 0.0,
+   "overcut": 0.0
+  },
+  "einst": {
+   "einst": "10,110",
+   "precut": 0.0,
+   "after_precut": null,
+   "ltt2_after_line": true,
+   "nc_source": "12603979, 12604497"
+  }
  },
  "15": {
   "thickness": 15.0,
@@ -366,7 +394,21 @@
    4.0,
    2.0
   ],
-  "evap_speed_mpm": 15.0
+  "evap_speed_mpm": 15.0,
+  "lead": {
+   "pierce_len": 7.0,
+   "approach_len": 0.0,
+   "arc_radius": 2.0,
+   "out_arc_radius": 0.0,
+   "overcut": 0.0
+  },
+  "einst": {
+   "einst": "11,110",
+   "precut": 0.0,
+   "after_precut": null,
+   "ltt2_after_line": true,
+   "nc_source": "12604500, 12604502, 12604506"
+  }
  },
  "16": {
   "thickness": 16.0,
@@ -403,7 +445,72 @@
    4.0,
    2.0
   ],
-  "evap_speed_mpm": 15.0
+  "evap_speed_mpm": 15.0,
+  "lead": {
+   "pierce_len": 5.0,
+   "approach_len": 0.0,
+   "arc_radius": 2.0,
+   "out_arc_radius": 0.0,
+   "overcut": 0.0
+  },
+  "einst": {
+   "einst": "11,110",
+   "precut": 0.0,
+   "after_precut": null,
+   "ltt2_after_line": true,
+   "nc_source": "12604110, 12604161"
+  }
+ },
+ "18": {
+  "thickness": 18.0,
+  "table": "ST180MD0-O2BW-30-2",
+  "gas": "O2",
+  "process": "evap_einst",
+  "material": "St37-180",
+  "lead_in_row": "DA,'LI-1',2,2,2,11,11,11,1,1,1,310,210,110,2,2,2,3.00,3.00,3.50,0.00,0.00,2.00,\r\n* 90.00,90.00,90.00,0.00,0.00,0.00",
+  "cut_speed_mpm": 0.95,
+  "power_w": 4000,
+  "nozzle": "EGL17",
+  "lead_table": {
+   "straight": [
+    3.0,
+    3.0,
+    3.5
+   ],
+   "radius": [
+    0.0,
+    0.0,
+    2.0
+   ],
+   "precut": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "source": "12604508",
+  "sheet_tol": [
+   0.9,
+   0.9,
+   0.0,
+   4.0,
+   2.0
+  ],
+  "evap_speed_mpm": 15.0,
+  "lead": {
+   "pierce_len": 6.0,
+   "approach_len": 0.0,
+   "arc_radius": 2.0,
+   "out_arc_radius": 0.0,
+   "overcut": 0.0
+  },
+  "einst": {
+   "einst": "11,110",
+   "precut": 0.0,
+   "after_precut": null,
+   "ltt2_after_line": true,
+   "nc_source": "12604508"
+  }
  },
  "20": {
   "thickness": 20.0,
@@ -440,7 +547,21 @@
    4.0,
    2.0
   ],
-  "evap_speed_mpm": 15.0
+  "evap_speed_mpm": 15.0,
+  "lead": {
+   "pierce_len": 8.0,
+   "approach_len": 0.0,
+   "arc_radius": 2.0,
+   "out_arc_radius": 0.0,
+   "overcut": 0.0
+  },
+  "einst": {
+   "einst": "11,110",
+   "precut": 6.0,
+   "after_precut": "0,110",
+   "ltt2_after_line": true,
+   "nc_source": "12604073, 12604501, 12604503, 12604509, 12604510"
+  }
  },
  "25": {
   "thickness": 25.0,
@@ -477,7 +598,21 @@
    ]
   },
   "source": "12604121",
-  "evap_speed_mpm": 15.0
+  "evap_speed_mpm": 15.0,
+  "lead": {
+   "pierce_len": 15.0,
+   "approach_len": 0.0,
+   "arc_radius": 3.0,
+   "out_arc_radius": 0.0,
+   "overcut": 0.0
+  },
+  "einst": {
+   "einst": "11,110",
+   "precut": 8.0,
+   "after_precut": "0,110",
+   "ltt2_after_line": true,
+   "nc_source": "12604111, 12604511"
+  }
  },
  "30": {
   "thickness": 30.0,
@@ -514,6 +649,20 @@
    4.0,
    2.0
   ],
-  "evap_speed_mpm": 15.0
+  "evap_speed_mpm": 15.0,
+  "lead": {
+   "pierce_len": 15.0,
+   "approach_len": 0.0,
+   "arc_radius": 3.0,
+   "out_arc_radius": 0.0,
+   "overcut": 0.0
+  },
+  "einst": {
+   "einst": "11,110",
+   "precut": 8.0,
+   "after_precut": "0,100",
+   "ltt2_after_line": false,
+   "nc_source": "12604140, 12604156"
+  }
  }
 }

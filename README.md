@@ -66,10 +66,10 @@ cd backend && pip install -r requirements-dev.txt && pytest
   propalu od kontur, odsazení od okraje a mezera mezi kusy – pravidla jsou ve funkci `thickness_rules` v `config.py`.
   Propal, přísun a poloměr jsou změřené z vašich programů (2, 4, 5, 8 mm); přesah a odstupy jsou odhad.
   Každou hodnotu lze ve formuláři přepsat (prázdné pole = automaticky).
-- **Technologie**: profily existují pro 2, 3, 4, 5, 6, 8, 10, 12, 15, 16, 20, 25, 30 mm (St37). Do LST se vždy vloží
-  správná tabulka. NC dráhy se generují pro 2–5 mm (SprintLine) a 6–8 mm (průjezd ABDAMPFEN + SprintLine).
-  U 10–30 mm (kyslík) používá TruTops jiný postup (ABDAMPFEN + EINST) – aplikace upozorní a stažení vyžaduje potvrzení. Mezilehlá tloušťka dostane
-  technologii nejbližšího profilu s upozorněním.
+- **Technologie**: profily existují pro 2, 3, 4, 5, 6, 8, 10, 12, 15, 16, 18, 20, 25, 30 mm (St37). Do LST se vždy vloží
+  správná tabulka a NC dráhy se generují postupem TruTops: 2–5 mm SprintLine, 6–8 mm průjezd ABDAMPFEN + SprintLine,
+  10–30 mm průjezd ABDAMPFEN + propal EINST/SCHN (od 20 mm s předřezem VORSCHNITT), viz `docs/tech-profiles.md`.
+  Mezilehlá tloušťka dostane technologii nejbližšího profilu s upozorněním.
 - **Počet kusů** = kopie dílu v mřížce na jedné tabuli (řádky zleva doprava, odspodu). Každý kus je vlastní podprogram
   `SPk`, `HP` je vypálí postupně jako ve vzorku. Nevejdou-li se, převod skončí chybou s maximálním počtem.
   Tabuli (X, Y) a mezeru lze zadat. Přejezdy mezi kusy se plánují mimo už vyříznuté kusy.

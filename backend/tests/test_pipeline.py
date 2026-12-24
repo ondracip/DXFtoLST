@@ -7,7 +7,9 @@ a přejezdy mimo už vyříznuté díry.
 from __future__ import annotations
 
 import io
+import itertools
 import math
+import re
 from pathlib import Path
 from typing import Callable, List
 
@@ -34,6 +36,7 @@ LEAD = DEFAULT_SETTINGS.lead
 # ============================================================================== pomůcky
 def _dxf_bytes(build: Callable) -> bytes:
     doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 4     # mm (ezdxf.new() jinak nastaví metry a díl by byl 1000× větší)
     build(doc.modelspace())
     buf = io.StringIO()
     doc.write(buf)
@@ -192,7 +195,10 @@ def test_quantity_places_copies_without_overlap_and_cuts_part_by_part() -> None:
     assert len(plan.operations) == 12
     # každý kus: 1 díra + 1 obrys, díra první; kusy jdou za sebou (podprogram SPk)
     parts = [o.part for o in plan.operations]
-    assert parts == sorted(parts) and set(parts) == set(range(1, 7))
+    # kus se vypálí celý najednou (pořadí kusů volí planner podle vzdálenosti, nemusí být 1, 2, 3 …)
+    assert set(parts) == set(range(1, 7))
+    runs = [k for k, _g in itertools.groupby(parts)]
+    assert len(runs) == len(set(runs)) == 6
     for k in range(1, 7):
         ops = plan.ops_of(k)
         assert [o.kind for o in ops] == ["inner", "outer"]
@@ -234,13 +240,14 @@ def test_quantity_that_does_not_fit_is_reported() -> None:
         convert_dxf(_dxf_bytes(_plate_with_hole), "plate.dxf", {"quantity": 50, "sheet_x": 300, "sheet_y": 150})
 
 
-def test_thickness_changes_lead_in_and_warns_when_not_5mm() -> None:
+def test_thickness_changes_lead_in_and_warns_only_for_unknown_thickness() -> None:
     data = _dxf_bytes(_plate_with_hole)
     r5 = convert_dxf(data, "p.dxf", {"thickness": 5.0})
     r10 = convert_dxf(data, "p.dxf", {"thickness": 10.0})
-    assert r5.stats["tech_matched"] and not r10.stats["tech_matched"]
-    assert not any("Tloušťka" in w for w in r5.warnings)
-    assert any("Tloušťka 10 mm" in w for w in r10.warnings)
+    r7 = convert_dxf(data, "p.dxf", {"thickness": 7.0})
+    assert r5.stats["tech_matched"] and r10.stats["tech_matched"] and not r7.stats["tech_matched"]
+    assert not any("Tloušťka" in w for w in r5.warnings + r10.warnings)
+    assert any("Tloušťka 7 mm" in w for w in r7.warnings)
     assert r10.stats["effective"]["pierce_len"] > r5.stats["effective"]["pierce_len"]
     assert "ROZMERY PLECHOVE DESKY 10.00" in r10.lst.decode("cp1250")
 
@@ -248,3 +255,143 @@ def test_thickness_changes_lead_in_and_warns_when_not_5mm() -> None:
 def test_explicit_override_beats_thickness_rule() -> None:
     r = convert_dxf(_dxf_bytes(_plate_with_hole), "p.dxf", {"thickness": 10.0, "overcut": 2.5})
     assert r.stats["effective"]["overcut"] == 2.5
+
+
+# ============================================================================== nájezdy podle tloušťky (audit 17. 12.)
+def _plate_with_holes(m) -> None:
+    m.add_lwpolyline([(0, 0), (120, 0), (120, 80), (0, 80)], format="xy", close=True)
+    m.add_circle((30, 40), 12)
+    m.add_circle((90, 40), 8)
+    m.add_lwpolyline([(55, 20), (70, 20), (70, 60), (55, 60)], format="xy", close=True)
+
+
+@pytest.mark.parametrize("t", [2.0, 3.0, 5.0, 6.0, 7.0, 8.0, 10.0, 12.0, 15.0, 16.0, 20.0, 25.0, 30.0])
+def test_full_lead_in_found_for_every_thickness(t: float) -> None:
+    """Na jednoduché desce se nesmí použít nouzový nájezd (dříve u 2 mm a od 8 mm u všech kontur)."""
+    res = convert_dxf(_dxf_bytes(_plate_with_holes), "plate.dxf",
+                      overrides={"thickness": t, "sheet_x": 1000, "sheet_y": 500})
+    assert not [w for w in res.warnings if "nouzový" in w], res.warnings
+
+
+def test_unknown_thickness_uses_profile_material() -> None:
+    """7 mm nemá profil -> tabulka i materiál z 8 mm (dříve St37-70, který TruTops nezná)."""
+    res = convert_dxf(_dxf_bytes(_plate_with_holes), "plate.dxf", overrides={"thickness": 7.0})
+    lst = res.lst.decode("cp1250") if isinstance(res.lst, bytes) else res.lst
+    assert "'St37-70'" not in lst and "'St37-80'" in lst
+
+
+def test_main_program_calls_parts_in_planned_order() -> None:
+    """Hlavní program volá SPk v pořadí plánu – objížďky mezi kusy jsou spočítané pro toto pořadí."""
+    res = convert_dxf(_dxf_bytes(_plate_with_hole), "p.dxf",
+                      overrides={"quantity": 6, "sheet_x": 500, "sheet_y": 300})
+    lst = res.lst.decode("cp1250") if isinstance(res.lst, bytes) else res.lst
+    called = [int(k) for k in re.findall(r"^N\d+SP(\d+)\r?$", lst, re.M)]
+    planned = list(dict.fromkeys(o["part"] for o in res.preview["ops"]))
+    assert called == planned
+
+
+# ============================================================================== audit 24. 12.
+def _small_holes(m) -> None:
+    m.add_lwpolyline([(0, 0), (200, 0), (200, 100), (0, 100)], format="xy", close=True)
+    m.add_circle((30, 50), 5)                                                     # Ø10
+    m.add_circle((80, 50), 3)                                                     # Ø6
+    m.add_lwpolyline([(120, 47, 0), (170, 47, 1), (170, 53, 0), (120, 53, 1)], format="xyb", close=True)  # drážka 6
+
+
+@pytest.mark.parametrize("t", [10.0, 12.0, 20.0, 30.0])
+def test_small_holes_pierce_near_centre(t: float) -> None:
+    """Malé díry u silného plechu: místo nouzového nájezdu (propal 0,4 mm u hrany) propal u středu."""
+    res = convert_dxf(_dxf_bytes(_small_holes), "p.dxf", overrides={"thickness": t, "sheet_x": 1000, "sheet_y": 500})
+    assert not [w for w in res.warnings if "nouzový" in w], res.warnings
+    mg = res.stats["effective"]["margin"]
+    holes = [ShPoint(30 + mg, 50 + mg).buffer(5), ShPoint(80 + mg, 50 + mg).buffer(3),
+             LineString([(120 + mg, 50 + mg), (170 + mg, 50 + mg)]).buffer(3)]
+    for o in res.preview["ops"]:
+        if o["kind"] != "inner":
+            continue
+        p = ShPoint(o["pierce"])
+        hole = next(h for h in holes if h.contains(p))
+        depth = 5.0 if hole.area > 70 and hole.area < 80 else 3.0
+        assert hole.exterior.distance(p) >= 0.7 * depth, (t, o["pierce"])   # oblouk nájezdu posune propal o poloměr
+
+
+def test_zero_gap_and_margin_warn() -> None:
+    res = convert_dxf(_dxf_bytes(_plate_with_hole), "p.dxf",
+                      overrides={"thickness": 3, "quantity": 6, "part_gap": 0, "margin": 0,
+                                 "sheet_x": 500, "sheet_y": 300})
+    assert any("Mezera mezi kusy je 0 mm" in w for w in res.warnings)
+    assert any("Odsazení od okraje" in w for w in res.warnings)
+    ok = convert_dxf(_dxf_bytes(_plate_with_hole), "p.dxf", overrides={"thickness": 3, "quantity": 2})
+    assert not any("Mezera" in w or "Odsazení" in w for w in ok.warnings)
+
+
+def test_api_accepts_auto_arc_radius_of_2mm() -> None:
+    from app.main import ConvertParams
+    assert ConvertParams(thickness=2, arc_radius=0.15).overrides()["arc_radius"] == 0.15
+
+
+def test_sheet_code_padded_like_trutops() -> None:
+    res = convert_dxf(_dxf_bytes(_plate_with_hole), "p.dxf",
+                      overrides={"thickness": 10, "sheet_x": 790, "sheet_y": 1610.4})
+    lst = res.lst.decode("cp1250") if isinstance(res.lst, bytes) else res.lst
+    assert "'ST0M1000----0790x1610'" in lst
+
+
+# ============================================================================== silný plech 10–30 mm (vzory TruTops)
+# t: (EINST parametry, přímka nájezdu, poloměr oblouku, předřez, příkaz po předřezu, LTT2 po přímce)
+_THICK = {
+    10: ("10,100", 6.0, 0.6, 0.0, None, False),
+    12: ("10,110", 6.0, 0.7, 0.0, None, True),
+    15: ("11,110", 7.0, 2.0, 0.0, None, True),
+    16: ("11,110", 5.0, 2.0, 0.0, None, True),
+    18: ("11,110", 6.0, 2.0, 0.0, None, True),
+    20: ("11,110", 8.0, 2.0, 6.0, "0,110", True),
+    25: ("11,110", 15.0, 3.0, 8.0, "0,110", True),
+    30: ("11,110", 15.0, 3.0, 8.0, "0,100", False),
+}
+
+
+def _big_plate(m) -> None:
+    m.add_lwpolyline([(0, 0), (300, 0), (300, 200), (0, 200)], format="xy", close=True)
+    m.add_circle((60, 100), 25)
+    m.add_lwpolyline([(200, 50), (260, 50), (260, 150), (200, 150)], format="xy", close=True)
+
+
+@pytest.mark.parametrize("t", sorted(_THICK))
+def test_thick_plate_process_like_trutops(t: int) -> None:
+    """Každá kontura: ABDAMPFEN po nájezdu a kontuře -> návrat na propal -> EINST/SCHN [-> předřez tam a zpět
+    -> TC_LASER_ON(5,…)] -> kompenzace -> přímka -> [LTT2] -> oblouk -> kontura -> SCHNEIDENENDE, bez přesahu."""
+    ein, line, radius, precut, after, ltt2 = _THICK[t]
+    res = convert_dxf(_dxf_bytes(_big_plate), "p.dxf", overrides={"thickness": float(t), "sheet_x": 1000, "sheet_y": 500})
+    assert res.stats["tech_matched"] and not res.warnings, res.warnings
+    lst = res.lst.decode("cp1250")
+    tab = res.stats["effective"] and re.search(r'TC_LASER_ON\(1,"([^"]+)"', lst).group(1)
+    sp = [re.sub(r"^N\d+", "", l) for l in extract_program(lst, "SP1")]
+    blocks = "\n".join(sp).split(";(CISLO OBRYSU:")[1:]
+    assert len(blocks) == 3
+    for b in blocks:
+        rows = b.split("\n")[1:]
+        cmds = [r for r in rows if r.startswith(("TC_", "F"))]
+        exp = [f'TC_LASER_ON(11,"{tab}",0,400);ABDAMPFEN_SprintLine', "TC_LASER_OFF(3);ABDAMPFEN-ENDE_SprintLine",
+               f'TC_LASER_ON(1,"{tab}",{ein});EINST/SCHN']
+        if precut:
+            exp += ["F282000;VORSCHNITT", f'TC_LASER_ON(5,"{tab}",{after})']
+        exp += ["TC_LASERCORR_ON(T_LEFT)"]
+        if ltt2:
+            exp += [f'TC_LASER_ON(5,"{tab}",0,100);LTT2']
+        exp += ["TC_LASER_OFF(1);SCHNEIDENENDE"]
+        assert cmds == exp, (t, cmds)
+    # geometrie: přímka nájezdu, poloměr oblouku, předřez, žádný přesah ani výjezd
+    blocks_nc = run_nc(extract_program(lst, "SP1"), (0.0, 0.0))
+    for blk in blocks_nc:
+        cut = blk.cut_moves
+        first = next(i for i, m in enumerate(cut) if m.tech == 1)
+        moves = cut[first:]
+        if precut:
+            assert math.dist(moves[0].p0, moves[0].p1) == pytest.approx(precut, abs=2e-3)
+            assert moves[1].p1 == pytest.approx(moves[0].p0, abs=2e-3)
+            moves = moves[2:]
+        assert math.dist(moves[0].p0, moves[0].p1) == pytest.approx(line, abs=2e-3)
+        arc = next(m for m in moves if m.center)
+        assert math.dist(arc.p0, arc.center) == pytest.approx(radius, abs=2e-3)
+        assert moves[-1].p1 == pytest.approx(arc.p1, abs=2e-3)          # konec řezu = začátek kontury

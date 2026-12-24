@@ -109,10 +109,54 @@ def emit_operation(nc: NcText, op: Operation, first: bool, tech: TechConfig, num
         nc.put(tech.abd_off_cmd)
         nc.force_g01()
         nc.line_to(li.segs[0].p0)
+    if tech.process == "evap_einst":
+        _emit_thick(nc, op, tech)
+        return
     nc.put(tech.pierce_cmd.format(table=tech.table))
     nc.put(tech.comp_cmd)
     _emit_path(nc, op, with_cut_cmd=True, tech=tech)
     nc.put(tech.off_cmd)
+
+
+def _emit_thick(nc: NcText, op: Operation, tech: TechConfig) -> None:
+    """Silný plech 10–30 mm (O2) přesně v pořadí programů TruTops.
+
+    1. průjezd ABDAMPFEN po nájezdu a celé kontuře (bez kompenzace), laser off, návrat na propal,
+    2. ``EINST/SCHN`` – propal; od 20 mm předřez po přímce nájezdu tam a zpět (``VORSCHNITT``)
+       a přepnutí ``TC_LASER_ON(5,…)``,
+    3. kompenzace, přímka nájezdu, přechod na řeznou technologii ``LTT2`` (12–25 mm), oblouk, kontura,
+       ``TC_LASER_OFF(1);SCHNEIDENENDE``. Přesah ani výjezd TruTops u silného plechu nedělá (0 mm),
+       zadané hodnoty se ale použijí.
+    """
+    li = op.lead_in
+    p0 = li.segs[0].p0
+    nc.put(tech.abd_cmd.format(table=tech.table))
+    _emit_path(nc, op, with_cut_cmd=False, tech=tech)
+    nc.put(tech.abd_off_cmd)
+    nc.force_g01()
+    nc.line_to(p0)
+    nc.put(tech.einst_cmd.format(table=tech.table))
+    pre = min(tech.precut_len, li.segs[0].length)
+    if pre > 1e-3:
+        q = li.segs[0].point_at(pre / li.segs[0].length)
+        nc.line_to(q)
+        nc.put(tech.precut_cmd)
+        nc.line_to(p0)
+        if tech.after_precut_cmd:
+            nc.put(tech.after_precut_cmd.format(table=tech.table))
+    nc.put(tech.comp_cmd)
+    nc.line_to(li.segs[0].p1)
+    if tech.ltt2_cmd:
+        nc.put(tech.ltt2_cmd.format(table=tech.table))
+    nc.line_to(li.segs[1].p1)
+    nc.arc_to(li.segs[2])
+    for s in op.contour.segs:
+        nc.seg_to(s)
+    for s in op.overcut:
+        nc.seg_to(s)
+    if op.exit_arc is not None:
+        nc.arc_to(op.exit_arc)
+    nc.put(tech.einst_off_cmd)
 
 
 def _emit_path(nc: NcText, op: Operation, with_cut_cmd: bool, tech: TechConfig) -> None:
@@ -139,7 +183,7 @@ def estimate_times(plan: Plan, tech: TechConfig, part: Optional[int] = None) -> 
     """
     ops = plan.operations if part is None else plan.ops_of(part)
     cut_s = sum(o.cut_length for o in ops) / (tech.cut_speed_mpm * 1000.0 / 60.0)
-    if tech.process == "evap_sprint":      # průjezd ABDAMPFEN: celá dráha znovu rychlostí odpaření + návrat
+    if tech.process in ("evap_sprint", "evap_einst"):      # průjezd ABDAMPFEN: celá dráha znovu rychlostí odpaření + návrat
         cut_s += sum(o.cut_length for o in ops) / (tech.evap_speed_mpm * 1000.0 / 60.0)
     rapid_s = sum(path_length(o.travel) for o in ops[1:]) / (tech.rapid_speed_mpm * 1000.0 / 60.0)
     over_s = len(ops) * tech.overhead_s_per_contour
@@ -198,13 +242,15 @@ def build_hp(plan: Plan, meta: JobMeta, settings: Settings, guid_nc: str) -> Lis
     nc.put('TC_SHEET_TECH("SHT-1");BLECHLAGE')
     nc.put('TC_SHEET_LOAD("SHL-1")')
     nc.put(";GOTOF ENTRY_LASER")
-    n_parts = plan.copies
-    for k in range(1, n_parts + 1):
+    # kusy volat v pořadí, ve kterém je naplánoval planner (nejbližší další kus), ne podle čísla –
+    # objížďky ``travel`` jsou spočítané od konce předchozího kusu v tomto pořadí
+    cut_order = list(dict.fromkeys(o.part for o in plan.operations))
+    for i, k in enumerate(cut_order):
         ops = plan.ops_of(k)
         nc.put(";ENTRY_LASER:")
         nc.put(f";(CISLO DILU:{k} BEZNE CISLO: 1 )")
         # přejezd na první propal kusu (absolutně, G90); u 2. a dalších kusů po vypočtené objížďce
-        for wp in ops[0].travel[1:-1] if k > 1 else []:
+        for wp in ops[0].travel[1:-1] if i > 0 else []:
             nc.put(f"X{f3(_milli(wp[0]))}Y{f3(_milli(wp[1]))}")
         p = ops[0].pierce
         nc.put(f"X{f3(_milli(p[0]))}Y{f3(_milli(p[1]))}")
@@ -288,7 +334,8 @@ def build_context(plan: Plan, meta: JobMeta, settings: Settings, nc_bytes: int, 
         "SHEET_Y2": f"{sh.y:.2f}",
         "MATERIAL": sh.material,
         "DENSITY3": f"{sh.density:.3f}",
-        "SHEET_CODE": f"ST0M{int(round(sh.thickness * 100)):04d}----{sh.x:g}x{sh.y:g}",
+        # jako TruTops: rozměry v celých mm doplněné nulami na 4 číslice (ST0M1000----0790x1610)
+        "SHEET_CODE": f"ST0M{int(round(sh.thickness * 100)):04d}----{int(round(sh.x)):04d}x{int(round(sh.y)):04d}",
         "TABLE": settings.tech.table,
         "LTT_ROWS": ltt_rows(settings.tech.table).rstrip("\n"),
         "LEAD_IN_ROWS": lead_row.replace("\r\n", "\n"),

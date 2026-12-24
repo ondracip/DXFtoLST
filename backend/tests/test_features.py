@@ -29,8 +29,9 @@ def test_rules_at_5mm_equal_sample_defaults() -> None:
 
 def test_rules_monotonic_and_validated() -> None:
     a, b, c = thickness_rules(2.0), thickness_rules(5.0), thickness_rules(12.0)
-    for k in ("pierce_len", "overcut", "pierce_clearance", "part_gap"):
+    for k in ("pierce_len", "pierce_clearance", "part_gap"):
         assert a[k] <= b[k] <= c[k], k
+    assert a["overcut"] <= b["overcut"] and c["overcut"] == 0.0     # silný plech: TruTops bez přesahu
     for bad in (0.1, 0.0, -3.0, 40.0):  # povoleno 0,5–30 mm
         with pytest.raises(ValueError):
             thickness_rules(bad)
@@ -41,7 +42,7 @@ def test_overrides_thickness_and_explicit_wins() -> None:
     assert s.sheet.thickness == 10.0
     assert s.lead.overcut == 3.3                                   # výslovná hodnota
     assert s.lead.pierce_len == thickness_rules(10.0)["pierce_len"]  # odvozená z tloušťky
-    assert not s.tech_matched
+    assert s.tech_matched                                            # 10 mm: postup EINST se generuje
     assert DEFAULT_SETTINGS.with_overrides({"thickness": 5.0}) == DEFAULT_SETTINGS
     assert DEFAULT_SETTINGS.tech_matched
 
@@ -133,7 +134,7 @@ def test_sheet_and_thickness_in_lst(ref: Ref, matched: Dict[int, tuple]) -> None
 # ------------------------------------------------------------------ profily z 21 programů LST
 def test_profiles_have_ltt_rows_and_unique_tables() -> None:
     from app.profiles import all_profiles, known_thicknesses, ltt_rows
-    assert known_thicknesses() == [2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0, 16.0, 20.0, 25.0, 30.0]
+    assert known_thicknesses() == [2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0, 16.0, 18.0, 20.0, 25.0, 30.0]
     for p in all_profiles():
         rows = ltt_rows(p.table)
         assert rows.startswith(f"DA,'{p.table}'")
@@ -154,8 +155,9 @@ def test_measured_lead_values_per_thickness() -> None:
         assert s.tech_matched
 
 
-def test_thick_plate_not_matched_and_unknown_thickness_not_matched() -> None:
-    assert not DEFAULT_SETTINGS.with_overrides({"thickness": 10.0}).tech_matched     # postup ABDAMPFEN/EINST
+def test_thick_plate_matched_and_unknown_thickness_not_matched() -> None:
+    for t in (10.0, 12.0, 15.0, 16.0, 18.0, 20.0, 25.0, 30.0):                        # postup ABDAMPFEN/EINST
+        assert DEFAULT_SETTINGS.with_overrides({"thickness": t}).tech_matched, t
     assert not DEFAULT_SETTINGS.with_overrides({"thickness": 7.0}).tech_matched      # není profil
     assert DEFAULT_SETTINGS.with_overrides({"thickness": 6.0}).tech_matched
 
@@ -166,7 +168,9 @@ def test_lst_uses_table_of_thickness(ref: Ref, matched: Dict[int, tuple]) -> Non
         s = DEFAULT_SETTINGS.with_overrides({"thickness": t})
         text = build_lst(plan, META, s)[0].decode("cp1250")
         assert "ST050MD0" not in text and "{{" not in text
-        assert f"DA,'{tid}','" in text and f"TC_LASER_ON(9,\"{tid}\",10,110);SprintLine" in text
+        cmd = (f"TC_LASER_ON(9,\"{tid}\",10,110);SprintLine" if t < 10
+               else f"TC_LASER_ON(1,\"{tid}\",10,100);EINST/SCHN")
+        assert f"DA,'{tid}','" in text and cmd in text
         assert f"DA,'{tid}'\r\nC\r\nENDE_LTT_CALLS" in text
 
 

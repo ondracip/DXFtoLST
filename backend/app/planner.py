@@ -20,7 +20,7 @@ from __future__ import annotations
 import heapq
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Set, Tuple
 
 from shapely.geometry import LineString, Polygon, box
@@ -88,6 +88,7 @@ class Candidate:
     lead: LeadIn
     variant: int           # 0 = plný nájezd
     valid: bool = True
+    centre: bool = False   # malá díra: propal u středu díry, nájezd zkrácený
 
 
 def _start_positions(contour: Contour, cfg: LeadConfig) -> List[Tuple[int, float]]:
@@ -113,9 +114,18 @@ def _lead_in_ok(lead: LeadIn, reg: _Region, cfg: LeadConfig) -> bool:
         return False
     # přímé úseky nájezdu (propal, řezná přímka) musí mít odstup od všech hran;
     # oblouk končí tečně na vlastní kontuře, proto se u něj vlastní hrana nekontroluje
-    straight = LineString([lead.pierce, lead.segs[0].p1, lead.segs[1].p1])
-    if straight.distance(reg.own) < cfg.line_clearance:
+    # Přímka řezu končí v bodě A, který leží od kontury přesně ve vzdálenosti poloměru oblouku
+    # (oblouk 90°). Plný odstup ``line_clearance`` tedy smí platit jen pro propalovou přímku;
+    # u přímky řezu se odstup omezí na polovinu poloměru, jinak by se při poloměru menším než
+    # odstup (2 mm: 0,15 < 0,25; od 8 mm: 0,4 <= 0,4 a víc) zamítl každý nájezd a použil se nouzový.
+    # bez přísunu (silný plech) končí propalová přímka přímo v bodě A – platí pro ni totéž omezení
+    pierce_clear = cfg.line_clearance if lead.segs[1].length > 1e-9 else min(cfg.line_clearance, 0.5 * lead.radius)
+    if LineString([lead.pierce, lead.segs[0].p1]).distance(reg.own) < pierce_clear - 1e-9:
         return False
+    if lead.segs[1].length > 1e-9:
+        approach_clear = min(cfg.line_clearance, 0.5 * lead.radius)
+        if LineString([lead.segs[1].p0, lead.segs[1].p1]).distance(reg.own) < approach_clear - 1e-9:
+            return False
     if reg.others is not None and LineString(pts).distance(reg.others) < cfg.line_clearance:
         return False
     return True
@@ -135,12 +145,59 @@ def _candidates(node: Node, reg: _Region, cfg: LeadConfig) -> List[Candidate]:
                 break
     if res:
         return res
+    if node.kind == "inner":
+        centre = _centre_candidate(node, reg, cfg)
+        if centre is not None:
+            return [centre]
     # nouzově: nejdelší prvek, nejkratší nájezd, bez záruky – plán to ohlásí varováním
     k = max(range(len(node.contour.segs)), key=lambda i: node.contour.segs[i].length)
     seg = node.contour.segs[k]
     pl, al, r = variants[-1]
     lead = make_lead_in(seg.point_at(0.5), seg.tangent_at(0.5), pl, al, r, angle)
     return [Candidate(k, 0.5, lead, len(variants) - 1, valid=False)]
+
+
+def _centre_candidate(node: Node, reg: _Region, cfg: LeadConfig) -> Optional[Candidate]:
+    """Malá díra (plný nájezd se nevejde): propal co nejblíž středu díry, nájezd zkrácený na zbytek.
+
+    Pro každý možný začátek řezu se zkouší délka nájezdu tak, aby propal ležel u středu díry;
+    vybere se kandidát s propalem nejdál od hrany. Odstup propalu ``pierce_clearance`` se tu nevyžaduje
+    (víc místa v díře není) a odstup přímek se omezí na čtvrtinu hloubky díry; nájezd musí dál ležet v odpadu.
+    """
+    angle = math.radians(cfg.arc_angle_deg)
+    depth = reg.scrap.centroid.distance(reg.scrap.boundary) if not reg.scrap.is_empty else 0.0
+    try:
+        from shapely.ops import polylabel
+        pole = polylabel(reg.scrap if reg.scrap.geom_type == "Polygon" else max(reg.scrap.geoms, key=lambda g: g.area),
+                         tolerance=0.01)
+        depth = max(depth, pole.distance(reg.scrap.boundary))
+    except Exception:   # pragma: no cover - polylabel u zvláštní geometrie
+        pass
+    if depth <= 0.3:
+        return None
+    relaxed = replace(cfg, pierce_clearance=0.0, line_clearance=min(cfg.line_clearance, 0.25 * depth))
+    best: Optional[Tuple[float, Candidate]] = None
+    starts = _start_positions(node.contour, cfg)
+    if node.contour.is_circle:
+        starts = [(0, i / 16.0) for i in range(16)]
+    for k, t in starts:
+        seg = node.contour.segs[k]
+        s, h = seg.point_at(t), seg.tangent_at(t)
+        for r in (cfg.arc_radius, cfg.arc_radius * 0.5, max(0.2, cfg.arc_radius * 0.25)):
+            for f in (1.0, 0.9, 0.8, 0.7, 0.6, 0.5):
+                total = f * depth - r                  # f = 1: propal ve vzdálenosti ``depth`` od kontury = střed
+                al = min(cfg.approach_len, 0.25 * total)
+                pl = total - al
+                if pl < 0.5 or al < min(0.1, cfg.approach_len):      # silný plech: přísun 0 je v pořádku
+                    continue
+                lead = make_lead_in(s, h, pl, al, r, angle)
+                if not _lead_in_ok(lead, reg, relaxed):
+                    continue
+                score = ShPoint(lead.pierce).distance(reg.scrap.boundary)
+                if best is None or score > best[0]:
+                    best = (score, Candidate(k, t, lead, 1, valid=True, centre=True))
+                break
+    return best[1] if best else None
 
 
 def _choose_exit_arc(q: Point, h: Point, reg: _Region, cfg: LeadConfig) -> Optional[Seg]:
@@ -292,7 +349,14 @@ class _Planner:
         for n in nodes:
             c = _candidates(n, self.regions[n.id], settings.lead)
             self.cands[n.id] = c
-            if not c[0].valid:
+            if c[0].centre:
+                lead = c[0].lead
+                warnings.append(
+                    f"Kontura č. {n.id + 1} (malá díra): plný nájezd se nevejde – propal u středu díry, "
+                    f"nájezd zkrácen na {lead.pierce_len + lead.approach_len:.1f} mm "
+                    f"(plný {settings.lead.pierce_len + settings.lead.approach_len:.1f} mm)."
+                )
+            elif not c[0].valid:
                 warnings.append(
                     f"Kontura č. {n.id + 1} ({'díra' if n.kind == 'inner' else 'obrys'}): nenalezen "
                     "bezkolizní nájezd do odpadu – použit nouzový, zkontrolujte ručně."
@@ -466,12 +530,35 @@ class _Planner:
 
 
 # ===================================================================== veřejné API
+def spacing_warnings(settings: Settings) -> List[str]:
+    """Varování, když je mezera mezi kusy nebo odsazení od okraje menší než tloušťka plechu.
+
+    Při nulové mezeře se kusy dotýkají a společná hrana se řeže dvakrát; při malé mezeře se
+    můstek mezi kusy přepálí nebo zkroutí. Program se vygeneruje, jen se na to upozorní.
+    """
+    out: List[str] = []
+    t = settings.sheet.thickness
+    gap, margin = settings.part_gap, settings.sheet.margin
+    if settings.quantity > 1:
+        if gap <= 1e-9:
+            out.append("Mezera mezi kusy je 0 mm – kusy se dotýkají a společná hrana se řeže dvakrát. "
+                       f"Zadejte mezeru aspoň {t:g} mm (tloušťka plechu).")
+        elif gap < t - 1e-9:
+            out.append(f"Mezera mezi kusy {gap:g} mm je menší než tloušťka plechu {t:g} mm – "
+                       "můstek mezi kusy se může přepálit nebo zkroutit.")
+    if margin < t - 1e-9:
+        out.append(f"Odsazení od okraje tabule {margin:g} mm je menší než tloušťka plechu {t:g} mm – "
+                   "kraj tabule nemusí být rovný a díl se může vyříznout neúplně.")
+    return out
+
+
 def plan_cutting(contours: List[Contour], settings: Settings) -> Plan:
     """Z orientovaných kontur v souřadnicích DXF vyrobí kompletní plán pálení na tabuli."""
     if not contours:
         raise PlanError("V DXF nebyla nalezena žádná uzavřená kontura.")
     warnings: List[str] = []
     sh = settings.sheet
+    warnings += spacing_warnings(settings)
 
     # posun dílu: levý spodní roh = (margin, margin)
     bb = [c.bounds(settings.sample_tol) for c in contours]

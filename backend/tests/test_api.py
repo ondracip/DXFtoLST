@@ -66,7 +66,8 @@ def test_bad_params_are_422() -> None:
 def test_lead_defaults_follow_thickness() -> None:
     a = client.get("/api/lead-defaults", params={"thickness": 5}).json()
     b = client.get("/api/lead-defaults", params={"thickness": 10}).json()
-    assert a["tech_matched"] and not b["tech_matched"]
+    c = client.get("/api/lead-defaults", params={"thickness": 7}).json()
+    assert a["tech_matched"] and b["tech_matched"] and not c["tech_matched"]   # 10 mm: postup EINST se generuje
     assert a["values"]["pierce_len"] == 5.7 and b["values"]["pierce_len"] > 5.7
     assert client.get("/api/lead-defaults", params={"thickness": 99}).status_code == 422
 

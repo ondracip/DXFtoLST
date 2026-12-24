@@ -38,7 +38,7 @@ class ConvertParams(BaseModel):
     out_arc_radius: Optional[float] = Field(None, ge=0, le=5)
     pierce_len: Optional[float] = Field(None, ge=0.5, le=30)
     approach_len: Optional[float] = Field(None, ge=0.1, le=5)
-    arc_radius: Optional[float] = Field(None, ge=0.2, le=5)
+    arc_radius: Optional[float] = Field(None, ge=0.1, le=5)   # 2 mm má automaticky 0,15
     pierce_clearance: Optional[float] = Field(None, ge=0.5, le=50)
     line_clearance: Optional[float] = Field(None, ge=0, le=10)
     margin: Optional[float] = Field(None, ge=0, le=200)
