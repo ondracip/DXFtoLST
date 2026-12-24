@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -23,6 +24,22 @@ from .pipeline import ConversionError, ConvertResult, convert_dxf
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
 app = FastAPI(title="DXF -> LST (Trumpf TruLaser)", version="1.0.0")
+# komprese odpovědí: náhled drah (JSON) a soubory frontendu jsou 3–5× menší
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+
+@app.middleware("http")
+async def _cache_headers(request, call_next):
+    """Soubory z vite buildu (/assets/… s otiskem v názvu) se nemění – prohlížeč je smí držet napořád."""
+    resp = await call_next(request)
+    path = request.url.path
+    if path.startswith("/assets/"):
+        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    elif path.endswith((".webp", ".png")):
+        resp.headers["Cache-Control"] = "public, max-age=604800"
+    return resp
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=os.environ.get("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(","),

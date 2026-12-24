@@ -70,3 +70,12 @@ export function downloadLst(result: ConvertResponse): void {
   a.remove();
   URL.revokeObjectURL(url);
 }
+
+/** Probuzení serveru (bezplatný hosting ho po nečinnosti uspí). Chyby se ignorují. */
+export async function pingHealth(): Promise<void> {
+  try {
+    await fetch(`${API_BASE}/api/health`, { cache: "no-store" });
+  } catch {
+    /* server nedostupný – ukáže se až u převodu */
+  }
+}

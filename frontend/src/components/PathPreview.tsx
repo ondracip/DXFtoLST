@@ -3,10 +3,10 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import type { Preview, Pt } from "../types";
 
 const COLOR = {
-  inner: "#2563eb",   // díry
-  outer: "#ea580c",   // obrys
-  rapid: "#64748b",   // přejezd
-  lifted: "#dc2626",  // přejezd nad vyříznutou plochou
+  inner: "#60a5fa",   // díry (světlejší odstíny – náhled je na tmavém podkladu)
+  outer: "#fb923c",   // obrys
+  rapid: "#94a3b8",   // přejezd
+  lifted: "#f87171",  // přejezd nad vyříznutou plochou
 };
 
 /** Zobrazované okno v souřadnicích tabule (y nahoru). */
@@ -36,12 +36,14 @@ export default function PathPreview({ preview }: Props) {
   const [step, setStep] = useState(ops.length);
   const [playing, setPlaying] = useState(false);
   const [showRapids, setShowRapids] = useState(true);
+  const [zoomMode, setZoomMode] = useState<"full" | "part" | "free">("full");
   const svgRef = useRef<SVGSVGElement | null>(null);
   const drag = useRef<{ x: number; y: number } | null>(null);
 
   // nový výsledek -> celé zobrazení, všechny operace
   useEffect(() => {
     setView(full);
+    setZoomMode("full");
     setStep(ops.length);
     setPlaying(false);
   }, [full, ops.length]);
@@ -93,6 +95,7 @@ export default function PathPreview({ preview }: Props) {
       const f = e.deltaY < 0 ? 0.8 : 1.25;
       const w = Math.min(Math.max(v.w * f, 5), full.w * 1.5);
       const k = w / v.w;
+      setZoomMode("free");
       setView({ x: p[0] - (p[0] - v.x) * k, y: p[1] - (p[1] - v.y) * k, w, h: v.h * k });
     };
     svg.addEventListener("wheel", onWheel, { passive: false });
@@ -112,6 +115,7 @@ export default function PathPreview({ preview }: Props) {
     const dx = (e.clientX - d.x) / s;
     const dy = (e.clientY - d.y) / s;
     drag.current = { x: e.clientX, y: e.clientY };
+    if (dx !== 0 || dy !== 0) setZoomMode("free");
     setView((v) => ({ ...v, x: v.x - dx, y: v.y + dy }));
   };
   const onPointerUp = () => {
@@ -128,17 +132,21 @@ export default function PathPreview({ preview }: Props) {
 
   return (
     <div className="flex h-full min-h-[420px] flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-3 text-sm">
+      <div className="flex flex-wrap items-center gap-2.5 text-sm">
         <button
           type="button"
           onClick={() => {
             if (step >= ops.length) setStep(0);
             setPlaying((p) => !p);
           }}
-          className="rounded-md border border-slate-300 px-3 py-1 hover:bg-slate-100 dark:border-slate-700
-                     dark:hover:bg-slate-800"
+          aria-label={playing ? "Pauza" : "Přehrát pořadí"}
+          className="inline-flex items-center gap-2 rounded-lg bg-sky-500/15 px-3 py-1.5 font-medium text-sky-200
+                     ring-1 ring-sky-500/50 transition hover:bg-sky-500/25"
         >
-          {playing ? "Pauza" : "Přehrát pořadí"}
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            {playing ? <path d="M4 2h3v12H4zM9 2h3v12H9z" /> : <path d="M4 2.5v11l9-5.5z" />}
+          </svg>
+          {playing ? "Pauza" : "Přehrát"}
         </button>
         <input
           type="range"
@@ -152,31 +160,39 @@ export default function PathPreview({ preview }: Props) {
           aria-label="Pořadí pálení"
           className="min-w-40 flex-1"
         />
-        <span className="w-44 tabular-nums text-slate-600 dark:text-slate-300">
+        <span className="min-w-[7.5rem] rounded-md bg-slate-900/80 px-2 py-1 text-center text-xs tabular-nums text-slate-300">
           {current
             ? `${current.n}/${ops.length} · ${current.kind === "inner" ? "díra" : "obrys"}${
                 parts.length > 1 ? ` · kus ${current.part}/${parts.length}` : ""
               }`
             : `0/${ops.length}`}
         </span>
-        <label className="flex items-center gap-1.5">
-          <input type="checkbox" checked={showRapids} onChange={(e) => setShowRapids(e.target.checked)} />
-          přejezdy
-        </label>
-        <button type="button" onClick={() => setView(full)} className="underline-offset-2 hover:underline">
-          celá tabule
-        </button>
-        <button type="button" onClick={fitPart} className="underline-offset-2 hover:underline">
-          díl
-        </button>
+        <div className="flex w-full flex-wrap items-center gap-2.5 sm:w-auto">
+          <button
+            type="button"
+            aria-pressed={showRapids}
+            onClick={() => setShowRapids((v) => !v)}
+            className={`chip py-1 ${showRapids ? "chip-on" : ""}`}
+          >
+            přejezdy
+          </button>
+          <div className="segmented" role="group" aria-label="Zobrazení">
+            <button type="button" aria-pressed={zoomMode === "full"} onClick={() => { setView(full); setZoomMode("full"); }}>
+              celá tabule
+            </button>
+            <button type="button" aria-pressed={zoomMode === "part"} onClick={() => { fitPart(); setZoomMode("part"); }}>
+              díl
+            </button>
+          </div>
+        </div>
       </div>
 
       <svg
         ref={svgRef}
         viewBox={viewBox}
         preserveAspectRatio="xMidYMid meet"
-        className="min-h-0 flex-1 touch-none cursor-grab rounded-xl border border-slate-300 bg-white
-                   active:cursor-grabbing dark:border-slate-700 dark:bg-slate-900"
+        className="min-h-0 flex-1 touch-none cursor-grab rounded-xl border border-slate-800 bg-slate-950/80
+                   active:cursor-grabbing"
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
@@ -223,7 +239,7 @@ export default function PathPreview({ preview }: Props) {
         </g>
       </svg>
 
-      <div className="flex flex-wrap gap-4 text-xs text-slate-500">
+      <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-slate-400">
         <Legend color={COLOR.inner} label="díry (pálí se první)" />
         <Legend color={COLOR.outer} label="vnější obrys (naposled)" />
         <Legend color={COLOR.rapid} label="přejezd mimo vyříznuté díry" dashed />

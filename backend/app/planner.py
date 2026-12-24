@@ -23,6 +23,8 @@ import time
 from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Set, Tuple
 
+import numpy as np
+import shapely
 from shapely.geometry import LineString, Polygon, box
 from shapely.geometry import Point as ShPoint
 from shapely.geometry.base import BaseGeometry
@@ -227,6 +229,34 @@ def _around_hull(a: Point, b: Point, hull: BaseGeometry) -> Optional[List[Point]
     if probe.is_empty:
         probe = hull
     n = len(pts)
+    # Viditelnost všech dvojic bodů jedním vektorovým voláním shapely (dřív se pro každou hranu grafu
+    # skládal LineString zvlášť – to byla většina času převodu). Predikát je stejný, výsledek také.
+    # Viditelnost: body ``a`` a ``b`` se testují proti všem bodům vektorově (shapely). Mezi vrcholy konvexní
+    # obálky je volná jen hrana obálky (sousední vrcholy); každá jiná spojnice vede vnitřkem obálky.
+    shapely.prepare(probe)
+    xy = np.asarray(pts, dtype=float)
+    m = n - 2                                    # počet vrcholů obálky (indexy 2 .. n-1)
+    blocked_m = np.ones((n, n), dtype=bool)
+    k = np.arange(2, n)
+    blocked_m[k, 2 + (k - 2 + 1) % m] = False
+    blocked_m[k, 2 + (k - 2 - 1) % m] = False
+    # Spojnice přes vrcholy ležící na přímce (obálka může mít kolineární vrcholy) vnitřkem nevede –
+    # ty se ověří přesně, postupně o jeden vrchol dál, dokud je spojnice volná (u konvexní obálky
+    # je pak volná i každá kratší).
+    step, cand = 2, k
+    while step < m and cand.size:
+        tgt = 2 + (cand - 2 + step) % m
+        free = ~shapely.intersects(shapely.linestrings(np.stack([xy[cand], xy[tgt]], axis=1)), probe)
+        blocked_m[cand[free], tgt[free]] = False
+        blocked_m[tgt[free], cand[free]] = False
+        cand, step = cand[free], step + 1
+    for u in (0, 1):
+        r = shapely.intersects(shapely.linestrings(np.stack([np.broadcast_to(xy[u], xy.shape), xy], axis=1)), probe)
+        blocked_m[u, :] = r
+        blocked_m[:, u] = r
+
+    def blocked_from(u: int) -> np.ndarray:
+        return blocked_m[u]
     best = [math.inf] * n
     prev = [-1] * n
     done = [False] * n
@@ -239,13 +269,14 @@ def _around_hull(a: Point, b: Point, hull: BaseGeometry) -> Optional[List[Point]
         done[u] = True
         if u == 1:
             break
+        blocked = blocked_from(u)
         for v in range(n):
             if done[v] or v == u:
                 continue
             nd = d + dist(pts[u], pts[v])
             if nd >= best[v]:
                 continue
-            if LineString([pts[u], pts[v]]).intersects(probe):
+            if blocked[v]:
                 continue
             best[v], prev[v] = nd, u
             heapq.heappush(heap, (nd, v))

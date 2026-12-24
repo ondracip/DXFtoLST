@@ -5,6 +5,14 @@ import type { CheckIssue, CheckResult, ConvertParams, ConvertResponse } from "..
 
 const MAX_BYTES = 25 * 1024 * 1024; // shodně s backendem
 
+// běžné formáty tabulí (mm) pro rychlou volbu; jiný rozměr jde zadat ručně
+const SHEETS: [number, number][] = [
+  [2500, 1250],
+  [3000, 1500],
+  [3650, 1500],
+  [4000, 2000],
+];
+
 type Status =
   | { kind: "idle" }
   | { kind: "loading" }
@@ -189,29 +197,32 @@ export default function DxfConverter({ onResult, onCheck }: Props) {
     }
   }, [file, form, onResult]);
 
-  const field = (key: keyof FormState, label: string, unit: string, opts?: { auto?: boolean; wide?: boolean; list?: string }) => (
-    <label className="flex flex-col gap-1 text-sm">
-      <span className="text-slate-600 dark:text-slate-300">{label}</span>
-      <span className="flex items-center gap-2">
+  // jen textová pole formuláře (optimize_order je přepínač)
+  type TextKey = Exclude<keyof FormState, "optimize_order">;
+  const field = (key: TextKey, label: string, unit: string, opts?: { auto?: boolean; className?: string }) => (
+    <label className={`flex min-w-0 flex-col gap-1 text-sm ${opts?.className ?? ""}`}>
+      <span className="truncate text-slate-400">{label}</span>
+      <span className="field-box">
         <input
           type="text"
           inputMode="decimal"
-          list={opts?.list}
           value={form[key]}
-          placeholder={opts?.auto && auto[key] !== undefined ? `${auto[key]} (auto)` : undefined}
+          placeholder={opts?.auto && auto[key] !== undefined ? `${auto[key]} auto` : undefined}
           onChange={(e) => setForm({ ...form, [key]: e.target.value })}
-          className={`${opts?.wide ? "w-28" : "w-24"} rounded-md border border-slate-300 bg-white px-2 py-1 text-right
-                      tabular-nums dark:border-slate-700 dark:bg-slate-900`}
         />
-        <span className="text-slate-500">{unit}</span>
+        <span className="field-unit">{unit}</span>
       </span>
     </label>
   );
 
   const loading = status.kind === "loading";
+  const tNow = num(form.thickness);
+  const sheetNow = `${num(form.sheet_x)}x${num(form.sheet_y)}`;
+  const ADV: TextKey[] = ["pierce_len", "approach_len", "arc_radius", "overcut", "out_arc_radius", "margin", "part_gap"];
+  const changed = ADV.filter((k) => form[k].trim() !== "").length;
 
   return (
-    <section className="flex flex-col gap-5" aria-label="Převod DXF na LST">
+    <section className="flex flex-col gap-4" aria-label="Převod DXF na LST">
       <label
         onDragOver={(e) => {
           e.preventDefault();
@@ -219,37 +230,87 @@ export default function DxfConverter({ onResult, onCheck }: Props) {
         }}
         onDragLeave={() => setDragOver(false)}
         onDrop={onDrop}
-        className={`flex cursor-pointer flex-col items-center gap-1 rounded-xl border-2 border-dashed px-4 py-8
-                    text-center transition-colors focus-within:ring-2 focus-within:ring-blue-500
+        className={`group flex cursor-pointer items-center gap-3 rounded-xl border-2 border-dashed px-4 py-4
+                    transition focus-within:ring-2 focus-within:ring-sky-500
                     ${
                       dragOver
-                        ? "border-blue-500 bg-blue-50 dark:bg-blue-950"
-                        : "border-slate-300 hover:border-slate-400 dark:border-slate-700"
+                        ? "border-sky-400 bg-sky-500/10"
+                        : file
+                          ? "border-sky-700/70 bg-sky-500/5 hover:border-sky-500"
+                          : "border-slate-700 hover:border-slate-500 hover:bg-slate-900/50"
                     }`}
       >
         <input type="file" accept=".dxf" className="sr-only" onChange={onInput} />
-        <span className="font-medium">{file ? file.name : "Přetáhněte DXF nebo klikněte pro výběr"}</span>
-        <span className="text-sm text-slate-500">
-          {file ? `${(file.size / 1024).toFixed(0)} kB` : "2D kontura: úsečky, oblouky, kružnice, polylinie"}
+        <span className="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-slate-800 text-sky-300 group-hover:bg-slate-700">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
+               strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            {file ? (
+              <>
+                <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+                <path d="M14 3v5h5M9 14l2 2 4-4" />
+              </>
+            ) : (
+              <path d="M12 16V4m0 0-4 4m4-4 4 4M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+            )}
+          </svg>
+        </span>
+        <span className="flex min-w-0 flex-col">
+          <span className="truncate font-medium">{file ? file.name : "Přetáhněte DXF nebo klikněte"}</span>
+          <span className="text-sm text-slate-400">
+            {file ? `${(file.size / 1024).toFixed(0)} kB · kliknutím vyberete jiný` : "2D kontura: úsečky, oblouky, kružnice, polylinie"}
+          </span>
         </span>
       </label>
 
-      <fieldset className="flex flex-wrap gap-5" disabled={loading}>
-        <legend className="mb-2 text-sm font-semibold">Materiál a tabule</legend>
-        {field("thickness", "Tloušťka materiálu", "mm", { list: "known-thickness" })}
-        <datalist id="known-thickness">
+      <fieldset className="card" disabled={loading}>
+        <legend className="sr-only">Materiál</legend>
+        <div className="card-title"><span className="step">1</span>Tloušťka materiálu</div>
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Rychlá volba tloušťky">
           {known.map((k) => (
-            <option key={k} value={String(k)} />
+            <button
+              key={k}
+              type="button"
+              aria-pressed={tNow === k}
+              onClick={() => setForm({ ...form, thickness: String(k) })}
+              className={`chip min-w-[2.75rem] ${tNow === k ? "chip-on" : ""}`}
+            >
+              {k}
+            </button>
           ))}
-        </datalist>
-        {field("quantity", "Počet kusů na tabuli", "ks")}
-        {field("sheet_x", "Tabule – délka X", "mm", { wide: true })}
-        {field("sheet_y", "Tabule – šířka Y", "mm", { wide: true })}
+        </div>
+        <div className="flex items-end gap-3">
+          {field("thickness", "Jiná tloušťka", "mm", { className: "w-32" })}
+          {tNow !== undefined && known.length > 0 && !known.includes(tNow) && (
+            <span className="pb-2 text-xs text-amber-300">mimo ověřené tabulky</span>
+          )}
+        </div>
+      </fieldset>
+
+      <fieldset className="card" disabled={loading}>
+        <legend className="sr-only">Tabule a kusy</legend>
+        <div className="card-title"><span className="step">2</span>Tabule a počet kusů</div>
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Formát tabule">
+          {SHEETS.map(([x, y]) => (
+            <button
+              key={`${x}x${y}`}
+              type="button"
+              aria-pressed={sheetNow === `${x}x${y}`}
+              onClick={() => setForm({ ...form, sheet_x: String(x), sheet_y: String(y) })}
+              className={`chip ${sheetNow === `${x}x${y}` ? "chip-on" : ""}`}
+            >
+              {x} × {y}
+            </button>
+          ))}
+        </div>
+        <div className="grid grid-cols-[1fr_1fr_5rem] gap-2">
+          {field("sheet_x", "Délka X", "mm")}
+          {field("sheet_y", "Šířka Y", "mm")}
+          {field("quantity", "Kusů", "ks")}
+        </div>
       </fieldset>
 
       {techNote !== "" && (
-        <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900
-                      dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+        <p className="rounded-lg border border-amber-700/60 bg-amber-950/60 px-3 py-2 text-sm text-amber-200">
           {techNote}
         </p>
       )}
@@ -261,10 +322,10 @@ export default function DxfConverter({ onResult, onCheck }: Props) {
               key={k}
               className={`rounded-lg border px-3 py-2 ${
                 i.level === "error"
-                  ? "border-red-300 bg-red-50 text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
+                  ? "border-red-800/70 bg-red-950/70 text-red-200"
                   : i.level === "warn"
-                    ? "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200"
-                    : "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200"
+                    ? "border-amber-700/60 bg-amber-950/60 text-amber-200"
+                    : "border-emerald-800/60 bg-emerald-950/60 text-emerald-200"
               }`}
             >
               {i.text}
@@ -273,44 +334,70 @@ export default function DxfConverter({ onResult, onCheck }: Props) {
         </ul>
       )}
 
-      <label className="flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
-          checked={form.optimize_order}
-          onChange={(e) => setForm({ ...form, optimize_order: e.target.checked })}
-        />
-        Optimalizovat pořadí řezání (kratší přejezdy)
-      </label>
+      <details className="card gap-0" open={changed > 0 || undefined}>
+        <summary className="flex cursor-pointer items-center gap-2">
+          <span className="card-title"><span className="step">3</span>Nájezdy a vzdálenosti</span>
+          <span className={`ml-auto whitespace-nowrap rounded-full px-2 py-0.5 text-xs ${changed ? "bg-amber-500/15 text-amber-300" : "bg-slate-800 text-slate-400"}`}>
+            {changed ? `upraveno ${changed}` : "auto"}
+          </span>
+          <svg className="chev h-4 w-4 shrink-0 text-slate-400 transition" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path d="M5.3 7.3a1 1 0 0 1 1.4 0L10 10.6l3.3-3.3a1 1 0 1 1 1.4 1.4l-4 4a1 1 0 0 1-1.4 0l-4-4a1 1 0 0 1 0-1.4z" />
+          </svg>
+        </summary>
+        <fieldset disabled={loading} className="mt-3 flex flex-col gap-3">
+          <legend className="sr-only">Nájezdy, výjezdy a vzdálenosti</legend>
+          <p className="text-xs text-slate-500">Prázdné pole = hodnota z tabulky pro danou tloušťku (šedě).</p>
+          <div className="grid grid-cols-2 gap-2.5">
+            {field("pierce_len", "Délka nájezdu", "mm", { auto: true })}
+            {field("approach_len", "Přímý přísun", "mm", { auto: true })}
+            {field("arc_radius", "Poloměr nájezdu", "mm", { auto: true })}
+            {field("out_arc_radius", "Poloměr výjezdu", "mm", { auto: true })}
+            {field("overcut", "Přesah", "mm", { auto: true })}
+            {field("margin", "Okraj tabule", "mm", { auto: true })}
+            {field("part_gap", "Mezera mezi kusy", "mm", { auto: true })}
+          </div>
+          {changed > 0 && (
+            <button
+              type="button"
+              className="self-start text-xs text-sky-300 underline-offset-2 hover:underline"
+              onClick={() => setForm({ ...form, ...Object.fromEntries(ADV.map((k) => [k, ""])) })}
+            >
+              Vrátit vše na automatické hodnoty
+            </button>
+          )}
+        </fieldset>
+      </details>
 
-      <fieldset disabled={loading}>
-        <legend className="mb-2 text-sm font-semibold">
-          Nájezdy, výjezdy a vzdálenosti <span className="font-normal text-slate-500">(prázdné = automaticky podle tloušťky)</span>
-        </legend>
-        <div className="flex flex-wrap gap-5">
-          {field("pierce_len", "Délka nájezdu (propal)", "mm", { auto: true, wide: true })}
-          {field("approach_len", "Přímý přísun", "mm", { auto: true, wide: true })}
-          {field("arc_radius", "Poloměr nájezdu", "mm", { auto: true, wide: true })}
-          {field("overcut", "Přesah (overcut)", "mm", { auto: true, wide: true })}
-          {field("out_arc_radius", "Poloměr výjezdu", "mm", { auto: true, wide: true })}
-          {field("margin", "Odsazení od okraje tabule", "mm", { auto: true, wide: true })}
-          {field("part_gap", "Mezera mezi kusy", "mm", { auto: true, wide: true })}
-        </div>
-      </fieldset>
+      <div className="flex items-center justify-between gap-3 px-1 text-sm">
+        <span id="opt-label" className="text-slate-300">
+          Optimalizovat pořadí řezání <span className="text-slate-500">(kratší přejezdy)</span>
+        </span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={form.optimize_order}
+          aria-labelledby="opt-label"
+          onClick={() => setForm({ ...form, optimize_order: !form.optimize_order })}
+          className="switch"
+        >
+          <span />
+        </button>
+      </div>
 
-      <button
-        type="button"
-        onClick={run}
-        disabled={!file || loading}
-        className="rounded-lg bg-blue-600 px-4 py-2.5 font-medium text-white transition-colors
-                   hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-      >
-        {loading ? "Převádím…" : "Převést na LST"}
+      <button type="button" onClick={run} disabled={!file || loading} className="btn-primary">
+        {loading ? (
+          <span className="inline-flex items-center gap-2">
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />
+            Převádím…
+          </span>
+        ) : (
+          "Převést na LST"
+        )}
       </button>
 
       <div aria-live="polite" className="flex flex-col gap-4">
         {status.kind === "error" && (
-          <p role="alert" className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800
-                                     dark:border-red-900 dark:bg-red-950 dark:text-red-200">
+          <p role="alert" className="rounded-lg border border-red-800/70 bg-red-950/70 px-3 py-2 text-sm text-red-200">
             {status.message}
           </p>
         )}
@@ -345,18 +432,18 @@ function Result({
   ];
   return (
     <>
-      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 text-sm">
         {rows.map(([k, v]) => (
           <div key={k} className="contents">
-            <dt className="text-slate-500">{k}</dt>
+            <dt className="text-slate-400">{k}</dt>
             <dd className="text-right tabular-nums">{v}</dd>
           </div>
         ))}
       </dl>
 
       {result.warnings.length > 0 && (
-        <ul className="list-disc space-y-1 rounded-lg border border-amber-300 bg-amber-50 py-2 pl-7 pr-3 text-sm
-                       text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+        <ul className="list-disc space-y-1 rounded-lg border border-amber-700/60 bg-amber-950/60 py-2 pl-7 pr-3 text-sm
+                       text-amber-200">
           {result.warnings.map((w, i) => (
             <li key={i}>{w}</li>
           ))}
@@ -364,9 +451,8 @@ function Result({
       )}
 
       {!s.tech_matched && (
-        <label className="flex items-start gap-2 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm
-                          text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
-          <input type="checkbox" checked={confirmed} onChange={(e) => onConfirm(e.target.checked)} className="mt-1" />
+        <label className="flex items-start gap-2 rounded-lg border border-red-800/70 bg-red-950/70 px-3 py-2 text-sm text-red-200">
+          <input type="checkbox" checked={confirmed} onChange={(e) => onConfirm(e.target.checked)} className="mt-1 accent-sky-500" />
           <span>
             Rozumím, že NC program pro {s.thickness_mm} mm neodpovídá postupu TruTops (viz upozornění výše)
             a před pálením ho překontroluji v TruTops.
@@ -378,9 +464,7 @@ function Result({
         type="button"
         onClick={() => downloadLst(result)}
         disabled={!s.tech_matched && !confirmed}
-        className="rounded-lg border border-blue-600 px-4 py-2.5 font-medium text-blue-700 transition-colors
-                   hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50
-                   dark:text-blue-300 dark:hover:bg-blue-950"
+        className="btn-ghost"
       >
         Stáhnout {result.filename}
       </button>

@@ -1,6 +1,8 @@
-/* Service worker: aplikace se dá nainstalovat a rychle se otevře; /api/* jde vždy na server (bez cache). */
-const CACHE = "dxf2lst-v1";
-const SHELL = ["/", "/manifest.webmanifest", "/icon-192.png"];
+/* Service worker: aplikace se dá nainstalovat a otevře se hned, i když bezplatný server ještě spí.
+   Stránka a soubory se berou z cache a na pozadí se obnoví (nová verze se projeví při dalším otevření);
+   /api/* jde vždy na server (bez cache). */
+const CACHE = "dxf2lst-v3";
+const SHELL = ["/", "/manifest.webmanifest", "/icon-192.png", "/logo.webp", "/bg.webp", "/bg-mobile.webp", "/favicon-48.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -16,16 +18,16 @@ self.addEventListener("fetch", (e) => {
   const req = e.request;
   const url = new URL(req.url);
   if (req.method !== "GET" || url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
-  // síť má přednost (nová verze se projeví hned), při výpadku se použije cache
   e.respondWith(
-    fetch(req)
-      .then((res) => {
-        if (res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(req, copy));
-        }
-        return res;
-      })
-      .catch(() => caches.match(req).then((r) => r || caches.match("/"))),
+    caches.open(CACHE).then(async (cache) => {
+      const cached = await cache.match(req, { ignoreSearch: true });
+      const fresh = fetch(req)
+        .then((res) => {
+          if (res.ok) cache.put(req, res.clone());
+          return res;
+        })
+        .catch(() => cached || cache.match("/"));
+      return cached || fresh;
+    }),
   );
 });

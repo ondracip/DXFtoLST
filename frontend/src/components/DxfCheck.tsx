@@ -26,18 +26,18 @@ export default function DxfCheck({ check }: { check: CheckResult }) {
   }, [check]);
 
   const stroke = Math.max(view.w, view.h) / 700;
-  const red = "#dc2626";
+  const red = "#f87171";
   return (
     <figure className="flex h-full flex-col gap-2">
       <svg
         role="img"
         aria-label="Náhled kontroly DXF"
         viewBox={`${view.x} ${-(view.y + view.h)} ${view.w} ${view.h}`}
-        className="h-[60vh] min-h-[320px] w-full rounded-xl border border-slate-300 bg-white dark:border-slate-700"
+        className="h-[60vh] min-h-[320px] w-full rounded-xl border border-slate-300 bg-white dark:border-slate-700 dark:bg-slate-900"
       >
         <g transform="scale(1,-1)" fill="none" strokeLinejoin="round" strokeLinecap="round">
           {check.ok_paths.map((p, i) => (
-            <path key={`o${i}`} d={toPath(p)} stroke="#475569" strokeWidth={stroke} />
+            <path key={`o${i}`} d={toPath(p)} stroke="#cbd5e1" strokeWidth={stroke} />
           ))}
           {check.dup_paths.map((p, i) => (
             <path key={`d${i}`} d={toPath(p)} stroke={red} strokeWidth={stroke * 3} strokeDasharray={`${stroke * 6} ${stroke * 4}`} />
@@ -55,7 +55,7 @@ export default function DxfCheck({ check }: { check: CheckResult }) {
         </g>
       </svg>
       <figcaption className="text-xs text-slate-500">
-        Kontrola před převodem: šedě uzavřené kontury, <span className="text-red-600">červeně</span> otevřené řetězce
+        Kontrola před převodem: šedě uzavřené kontury, <span className="text-red-400">červeně</span> otevřené řetězce
         (kroužky = konce s mezerou), duplicity (čárkovaně) a díl větší než tabule (rámeček).
       </figcaption>
     </figure>
