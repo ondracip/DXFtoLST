@@ -576,3 +576,16 @@ def test_maxrects_puts_low_parts_beside_tall_ones() -> None:
     rects = [(x, y, x + sizes[i][0], y + sizes[i][1]) for i, x, y in placed]
     for a, b in itertools.combinations(rects, 2):
         assert a[2] + 10 <= b[0] + 1e-6 or b[2] + 10 <= a[0] + 1e-6 or a[3] + 10 <= b[1] + 1e-6 or b[3] + 10 <= a[1] + 1e-6
+
+
+def test_tiny_debris_lines_do_not_crash() -> None:
+    """Úsečka kratší než tolerance spojení (zbytek po rozložení SPLINE) se vynechá, převod nespadne (chyba 500)."""
+    def build(m):
+        m.add_lwpolyline([(0, 0), (60, 0), (60, 60), (0, 60)], format="xy", close=True)
+        m.add_line((20, 20), (20.0015, 20.003))           # 0,003 mm
+        m.add_line((20.0015, 20.003), (20.003, 20.006))
+        m.add_lwpolyline([(10, 30), (14, 30), (14, 31), (10, 31)], format="xy", close=True)   # úzká díra 1 mm
+    r = convert_dxf(_dxf_bytes(build), "d.dxf", {"thickness": 2, "quantity": 3})
+    assert any("drobných úlomků" in w for w in r.warnings)
+    assert not any("nouzový" in w for w in r.warnings)
+    assert r.stats["holes"] == 3            # 1 díra × 3 kusy

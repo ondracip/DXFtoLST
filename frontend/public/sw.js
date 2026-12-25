@@ -1,7 +1,7 @@
 /* Service worker: aplikace se dá nainstalovat a otevře se hned, i když bezplatný server ještě spí.
    Stránka a soubory se berou z cache a na pozadí se obnoví (nová verze se projeví při dalším otevření);
    /api/* jde vždy na server (bez cache). */
-const CACHE = "dxf2lst-v11";
+const CACHE = "dxf2lst-v12";
 const SHELL = ["/", "/manifest.webmanifest", "/icon-192.png", "/logo.webp", "/bg.webp", "/bg-mobile.webp", "/favicon-48.png"];
 
 self.addEventListener("install", (e) => {

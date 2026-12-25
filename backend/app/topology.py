@@ -29,7 +29,10 @@ class Node:
 
 
 def _polygon(contour: Contour, tol: float) -> Optional[Polygon]:
-    poly = Polygon(contour.ring(tol))
+    ring = contour.ring(tol)
+    if len({(round(x, 6), round(y, 6)) for x, y in ring}) < 3:
+        return None
+    poly = Polygon(ring)
     if not poly.is_valid:
         poly = poly.buffer(0)
         if poly.geom_type != "Polygon":       # MultiPolygon po opravě „motýlka“

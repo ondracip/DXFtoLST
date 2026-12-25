@@ -177,7 +177,7 @@ def _centre_candidate(node: Node, reg: _Region, cfg: LeadConfig) -> Optional[Can
     except Exception:   # pragma: no cover - polylabel u zvláštní geometrie
         pass
     if depth <= 0.3:
-        return None
+        return _pole_candidate(node, reg, cfg, math.radians(cfg.arc_angle_deg))
     relaxed = replace(cfg, pierce_clearance=0.0, line_clearance=min(cfg.line_clearance, 0.25 * depth))
     best: Optional[Tuple[float, Candidate]] = None
     starts = _start_positions(node.contour, cfg)
@@ -186,12 +186,13 @@ def _centre_candidate(node: Node, reg: _Region, cfg: LeadConfig) -> Optional[Can
     for k, t in starts:
         seg = node.contour.segs[k]
         s, h = seg.point_at(t), seg.tangent_at(t)
-        for r in (cfg.arc_radius, cfg.arc_radius * 0.5, max(0.2, cfg.arc_radius * 0.25)):
+        # u úzkých děr (písmena, šířka tahu ~1 mm) i velmi malý poloměr nájezdu
+        for r in (cfg.arc_radius, cfg.arc_radius * 0.5, max(0.2, cfg.arc_radius * 0.25), 0.1, 0.05):
             for f in (1.0, 0.9, 0.8, 0.7, 0.6, 0.5):
                 total = f * depth - r                  # f = 1: propal ve vzdálenosti ``depth`` od kontury = střed
                 al = min(cfg.approach_len, 0.25 * total)
                 pl = total - al
-                if pl < 0.5 or al < min(0.1, cfg.approach_len):      # silný plech: přísun 0 je v pořádku
+                if pl < min(0.5, 0.3 * depth) or al < min(0.1, cfg.approach_len):   # silný plech: přísun 0 je v pořádku
                     continue
                 lead = make_lead_in(s, h, pl, al, r, angle)
                 if not _lead_in_ok(lead, reg, relaxed):
@@ -200,7 +201,42 @@ def _centre_candidate(node: Node, reg: _Region, cfg: LeadConfig) -> Optional[Can
                 if best is None or score > best[0]:
                     best = (score, Candidate(k, t, lead, 1, valid=True, centre=True))
                 break
-    return best[1] if best else None
+    if best is None:
+        return _pole_candidate(node, reg, cfg, angle)
+    return best[1]
+
+
+def _pole_candidate(node: Node, reg: _Region, cfg: LeadConfig, angle: float) -> Optional[Candidate]:
+    """Velmi úzká díra (tah písmena ~1 mm): propal v nejširším místě díry a nejkratší nájezd k nejbližšímu
+    bodu kontury s malým obloukem. Hlídá se jen to, aby nájezd ležel v díře."""
+    try:
+        from shapely.ops import polylabel
+        geom = reg.scrap if reg.scrap.geom_type == "Polygon" else max(reg.scrap.geoms, key=lambda g: g.area)
+        pole = polylabel(geom, tolerance=0.005)
+    except Exception:   # pragma: no cover
+        return None
+    pp = (pole.x, pole.y)
+    best_kt = None
+    for k, seg in enumerate(node.contour.segs):
+        for i in range(1, 20):
+            t = i / 20.0
+            d = dist(seg.point_at(t), pp)
+            if best_kt is None or d < best_kt[0]:
+                best_kt = (d, k, t)
+    if best_kt is None:
+        return None
+    d, k, t = best_kt
+    seg = node.contour.segs[k]
+    s, h = seg.point_at(t), seg.tangent_at(t)
+    for frac in (0.9, 0.7, 0.5):
+        r = max(0.02, min(0.1, 0.25 * d))
+        pl = frac * d - r
+        if pl < 0.02:
+            continue
+        lead = make_lead_in(s, h, pl, 0.0, r, angle)
+        if reg.scrap_b.covers(LineString(lead_in_path_points(lead, cfg.trunc))):
+            return Candidate(k, t, lead, 1, valid=True, centre=True)
+    return None
 
 
 def _choose_exit_arc(q: Point, h: Point, reg: _Region, cfg: LeadConfig) -> Optional[Seg]:
@@ -262,11 +298,15 @@ def _around_hull(a: Point, b: Point, hull: BaseGeometry) -> Optional[List[Point]
     prev = [-1] * n
     done = [False] * n
     best[0] = 0.0
-    heap: List[Tuple[float, int]] = [(0.0, 0)]
+    # A*: odhad zbytku = přímá vzdálenost k cíli (konzistentní, výsledek je stejný jako u Dijkstry,
+    # ale rozbalí se mnohem méně vrcholů)
+    goal_d = np.hypot(xy[:, 0] - xy[1, 0], xy[:, 1] - xy[1, 1])
+    heap: List[Tuple[float, int]] = [(float(goal_d[0]), 0)]
     while heap:
-        d, u = heapq.heappop(heap)
+        _f, u = heapq.heappop(heap)
         if done[u]:
             continue
+        d = float(best[u])
         done[u] = True
         if u == 1:
             break
@@ -301,11 +341,15 @@ def _visibility_path(pts: List[Point], probe: BaseGeometry, eps: float) -> Optio
     prev = np.full(n, -1)
     done = np.zeros(n, dtype=bool)
     best[0] = 0.0
-    heap: List[Tuple[float, int]] = [(0.0, 0)]
+    # A*: odhad zbytku = přímá vzdálenost k cíli (konzistentní, výsledek je stejný jako u Dijkstry,
+    # ale rozbalí se mnohem méně vrcholů)
+    goal_d = np.hypot(xy[:, 0] - xy[1, 0], xy[:, 1] - xy[1, 1])
+    heap: List[Tuple[float, int]] = [(float(goal_d[0]), 0)]
     while heap:
-        d, u = heapq.heappop(heap)
+        _f, u = heapq.heappop(heap)
         if done[u]:
             continue
+        d = float(best[u])
         done[u] = True
         if u == 1:
             break
@@ -319,14 +363,12 @@ def _visibility_path(pts: List[Point], probe: BaseGeometry, eps: float) -> Optio
         if cand.size == 0:
             continue
         lines = shapely.linestrings(np.stack([np.broadcast_to(xy[u], (cand.size, 2)), xy[cand]], axis=1))
+        # krátký dotyk do eps se toleruje (stejně jako u přejezdů): testuje se proti zóně zmenšené o eps/2,
+        # což je mnohem rychlejší než měřit délku průniku každé hrany (u nápisů tisíce hran)
         hit = shapely.intersects(lines, probe)
-        if hit.any():                      # krátký dotyk do eps se toleruje (stejně jako u přejezdů)
-            idx = np.nonzero(hit)[0]
-            inter = shapely.length(shapely.intersection(lines[idx], probe))
-            hit[idx] = inter > eps
         for v, dv in zip(cand[~hit], nd[~hit]):
             best[v], prev[v] = dv, u
-            heapq.heappush(heap, (float(dv), int(v)))
+            heapq.heappush(heap, (float(dv + goal_d[v]), int(v)))
     if prev[1] < 0:
         return None
     path = [pts[1]]
@@ -451,7 +493,7 @@ class Router:
             obst = unary_union(parts)
             if obst.contains(ends[0]) or obst.contains(ends[1]):
                 return None
-            probe = obst.buffer(-1e-3)
+            probe = obst.buffer(-max(1e-3, 0.5 * self.cfg.cross_eps), 2)
             if probe.is_empty:
                 return [a, b]
             pts: List[Point] = [a, b]
@@ -513,11 +555,15 @@ class _Planner:
         self.roots = [n.id for n in nodes if n.parent is None]
         self.regions = {n.id: _build_region(n, nodes, self.roots, sheet_inner) for n in nodes}
         self.cands: Dict[int, List[Candidate]] = {}
+        small: List[Tuple[int, float]] = []
         for n in nodes:
             c = _candidates(n, self.regions[n.id], settings.lead)
             self.cands[n.id] = c
             if c[0].centre:
                 lead = c[0].lead
+                small.append((n.id + 1, lead.pierce_len + lead.approach_len))
+                if len(small) > 3:
+                    continue
                 warnings.append(
                     f"Kontura č. {n.id + 1} (malá díra): plný nájezd se nevejde – propal u středu díry, "
                     f"nájezd zkrácen na {lead.pierce_len + lead.approach_len:.1f} mm "
@@ -528,6 +574,14 @@ class _Planner:
                     f"Kontura č. {n.id + 1} ({'díra' if n.kind == 'inner' else 'obrys'}): nenalezen "
                     "bezkolizní nájezd do odpadu – použit nouzový, zkontrolujte ručně."
                 )
+        if len(small) > 3:
+            # u nápisů a gravur by šlo o desítky řádků – shrnout do jednoho
+            lo, hi = min(x[1] for x in small), max(x[1] for x in small)
+            warnings[:] = [w for w in warnings if "(malá díra)" not in w]
+            warnings.append(
+                f"{len(small)} malých nebo úzkých děr (např. písmena): plný nájezd se nevejde – propal uprostřed díry, "
+                f"nájezd zkrácen na {lo:.1f}–{hi:.1f} mm (plný {settings.lead.pierce_len + settings.lead.approach_len:.1f} mm)."
+            )
         self.router = Router(settings.plan)
         self.corner_loop = profile_for(settings.tech.profile_thickness)[0].corner_loop if settings.corner_loops else 0.0
 
@@ -560,7 +614,9 @@ class _Planner:
             opts += [(s, i, c) for s, c in scored]
         opts.sort(key=lambda o: o[0])
         best = None
-        for _, i, c in opts[: pc.nearest_contours * pc.candidates_per_contour]:
+        for low, i, c in opts[: pc.nearest_contours * pc.candidates_per_contour]:
+            if best is not None and low >= best[0] - 1e-9:
+                break       # přejezd není kratší než přímka – zbylé možnosti už lepší být nemůžou
             path, lifted = self.router.route(cur, c.lead.pierce)
             cost = path_length(path) + _VARIANT_PENALTY * c.variant + (_LIFT_PENALTY if lifted else 0.0)
             if best is None or cost < best[0]:

@@ -254,6 +254,7 @@ def build_contours(segs: List[Seg], tol: float, max_gap: float, keep_bridges: bo
     """
     if max_gap <= 0:
         c, o, w = chain_segments(segs, tol)
+        c, o = _drop_debris(c, o, tol, w)
         return c, o, [], [], w
     _u, dups = find_duplicates(segs, tol)
     kept, bridges, removed = repair_gaps(segs, tol, max_gap, keep_bridges)
@@ -271,7 +272,26 @@ def build_contours(segs: List[Seg], tol: float, max_gap: float, keep_bridges: bo
 
     spurs = [ch for ch in chains if touches(ch[0].p0) or touches(ch[-1].p1)]
     opens = rest_open + [ch for ch in chains if not (touches(ch[0].p0) or touches(ch[-1].p1))]
+    contours, opens = _drop_debris(contours, opens, tol, w)
     return contours, opens, spurs, bridges, w
+
+
+DEBRIS_LEN = 0.05      # [mm] kratší „kontury“ a otevřené čáry jsou úlomky kresby (např. zbytky po rozložení SPLINE)
+
+
+def _drop_debris(contours, opens, tol: float, w: List[str]):
+    """Vynechá drobné úlomky kresby: kontury a otevřené řetězy kratší než DEBRIS_LEN (nebo s ~nulovou plochou).
+
+    Bez toho se úsečka kratší než tolerance spojení (0,01 mm) brala jako „uzavřená kontura“ s jediným
+    prvkem a převod spadl (Polygon potřebuje aspoň 3 různé body).
+    """
+    lim = max(DEBRIS_LEN, 5 * tol)
+    keep = [c for c in contours if c.length >= lim]
+    small_open = [o for o in opens if sum(s.length for s in o) < lim]
+    n = (len(contours) - len(keep)) + len(small_open)
+    if n:
+        w.append(f"Vynecháno {n} drobných úlomků kresby (kratších než {lim:.2f} mm) – nepálí se.")
+    return keep, [o for o in opens if sum(s.length for s in o) >= lim]
 
 
 def repair_messages(open_chains, spurs, bridges, cfg) -> List[str]:
@@ -295,7 +315,8 @@ def repair_messages(open_chains, spurs, bridges, cfg) -> List[str]:
     if open_chains:
         n = sum(len(c) for c in open_chains)
         worst = max(dist(c[0].p0, c[-1].p1) for c in open_chains)
-        lim = f"větší než {cfg.repair_gap:g} mm, " if cfg.repair_gap > 0 else ""
+        lim = (f"větší než {cfg.repair_gap:g} mm, " if cfg.repair_gap > 0 and worst > cfg.repair_gap
+               else "nejde spojit s jinou čarou, " if cfg.repair_gap > 0 else "")
         out.append(f"{len(open_chains)} otevřených řetězců ({n} prvků, vzdálenost konců až {worst:.2f} mm) – "
                    f"mezera {lim}automaticky neopraveno; nepálí se.")
     return out
