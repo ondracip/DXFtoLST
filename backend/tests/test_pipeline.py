@@ -513,3 +513,66 @@ def test_shelf_pack_keeps_margin_and_gap() -> None:
     for i, x, y in out:
         w, h = [(100, 50), (200, 80)][i]
         assert x >= 10 and y >= 10 and x + w <= 390 and y + h <= 290
+
+
+def test_program_name_contains_thickness_and_fits_24_chars() -> None:
+    from app.pipeline import _program_name
+    assert _program_name("J0210_10", 12, "_1", "_MIX")[1] == "J0210_10_MIX_12MM_1"
+    assert _program_name("PEW00265", 1.5, "_1")[1] == "PEW00265_1_5MM_1"
+    job, prog = _program_name("EH0034001_OH_TR2_LONGNAME", 15, "_1", "_MIX")
+    assert len(prog) <= 24 and prog.endswith("_MIX_15MM_1")
+    r = convert_dxf(_dxf_bytes(_plate_with_hole), "Plech.dxf", {"thickness": 8})
+    assert r.filename == "PLECH_8MM_1.LST"
+
+
+def _loop_lines(lst: str) -> int:
+    return len(re.findall(r"G03X-?2\.071Y-?2\.071[IJ]-?2\.071", lst))
+
+
+def test_corner_loops_on_thick_outer_right_angles_only() -> None:
+    """Jako TruTops od 12 mm: smyčka L = 2,071 mm (oblouk 270° do odpadu) na každém pravém úhlu obrysu, díry bez smyček."""
+    def build(m):
+        m.add_lwpolyline([(0, 0), (300, 0), (300, 200), (0, 200)], format="xy", close=True)
+        m.add_lwpolyline([(100, 60), (200, 60), (200, 140), (100, 140)], format="xy", close=True)   # díra s rohy
+    data = _dxf_bytes(build)
+    thick = convert_dxf(data, "r.dxf", {"thickness": 20, "quantity": 1}).lst.decode("cp1250")
+    n = _loop_lines(thick)
+    assert n == 8               # 4 rohy obrysu × 2 průchody (odpaření + řez); díra žádné
+    off = convert_dxf(data, "r.dxf", {"thickness": 20, "quantity": 1, "corner_loops": False}).lst.decode("cp1250")
+    assert _loop_lines(off) == 0
+    thin = convert_dxf(data, "r.dxf", {"thickness": 5, "quantity": 1}).lst.decode("cp1250")
+    assert _loop_lines(thin) == 0
+
+
+def test_default_spacing_follows_trutops_and_lead_reach() -> None:
+    from app.config import thickness_rules
+    for t, gap in ((2, 10), (5, 10), (8, 12), (10, 12), (12, 12), (20, 18), (30, 30)):
+        r = thickness_rules(t)
+        assert r["margin"] == 10.0
+        assert r["part_gap"] == gap
+        # nájezd i s odstupem propalu se do mezery vejde
+        assert r["pierce_len"] + r["approach_len"] + r["arc_radius"] + r["pierce_clearance"] <= r["part_gap"] + 1e-9
+
+
+def test_rotates_part_when_more_pieces_fit() -> None:
+    data = _dxf_bytes(lambda m: m.add_lwpolyline([(0, 0), (200, 0), (200, 900), (0, 900)], format="xy", close=True))
+    with pytest.raises(ConversionError):
+        convert_dxf(data, "t.dxf", {"thickness": 10, "quantity": 16, "sheet_x": 3000, "sheet_y": 1500,
+                                    "rotate_parts": False})
+    r = convert_dxf(data, "t.dxf", {"thickness": 10, "quantity": 16, "sheet_x": 3000, "sheet_y": 1500})
+    assert (r.stats["part_w_mm"], r.stats["part_h_mm"]) == (900.0, 200.0)
+    assert any("otočený o 90°" in w for w in r.warnings)
+    assert r.stats["crossing_moves"] == 0
+
+
+def test_maxrects_puts_low_parts_beside_tall_ones() -> None:
+    from app.layout import maxrects_pack
+    sizes = [(300.0, 400.0, 1), (300.0, 100.0, 4)]
+    placed = maxrects_pack(sizes, 1000, 1000, 10, 10, [0, 1])
+    assert len(placed) == 5
+    tops = [y + sizes[i][1] for i, _x, y in placed]
+    assert max(tops) <= 10 + 400 + 1e-6          # nízké díly vedle vysokého, ne v další řadě
+    # žádné překrytí (s mezerou)
+    rects = [(x, y, x + sizes[i][0], y + sizes[i][1]) for i, x, y in placed]
+    for a, b in itertools.combinations(rects, 2):
+        assert a[2] + 10 <= b[0] + 1e-6 or b[2] + 10 <= a[0] + 1e-6 or a[3] + 10 <= b[1] + 1e-6 or b[3] + 10 <= a[1] + 1e-6

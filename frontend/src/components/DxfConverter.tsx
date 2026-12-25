@@ -34,6 +34,8 @@ interface FormState {
   part_gap: string;
   repair_gap: string;
   gap_mode: "bridge" | "join";
+  corner_loops: boolean;
+  rotate_parts: boolean;
   optimize_order: boolean;
 }
 
@@ -51,6 +53,8 @@ const DEFAULTS: FormState = {
   part_gap: "",
   repair_gap: "",
   gap_mode: "bridge",
+  corner_loops: true,
+  rotate_parts: true,
   optimize_order: true,
 };
 
@@ -74,6 +78,8 @@ function toParams(f: FormState): ConvertParams {
     part_gap: num(f.part_gap),
     repair_gap: num(f.repair_gap),
     gap_mode: f.gap_mode,
+    corner_loops: f.corner_loops,
+    rotate_parts: f.rotate_parts,
     optimize_order: f.optimize_order,
   };
 }
@@ -152,7 +158,7 @@ export default function DxfConverter({ onResult, onCheck }: Props) {
       ac.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [file, multi, form.thickness, form.quantity, form.sheet_x, form.sheet_y, form.margin, form.part_gap, form.repair_gap, form.gap_mode]);
+  }, [file, multi, form.thickness, form.quantity, form.sheet_x, form.sheet_y, form.margin, form.part_gap, form.repair_gap, form.gap_mode, form.corner_loops, form.rotate_parts]);
 
   const addFiles = useCallback(
     (list: FileList | File[] | null | undefined) => {
@@ -227,7 +233,7 @@ export default function DxfConverter({ onResult, onCheck }: Props) {
   }, [file, files, multi, form, onResult]);
 
   // jen textová pole formuláře (optimize_order je přepínač)
-  type TextKey = Exclude<keyof FormState, "optimize_order" | "gap_mode">;
+  type TextKey = Exclude<keyof FormState, "optimize_order" | "gap_mode" | "corner_loops" | "rotate_parts">;
   const field = (key: TextKey, label: string, unit: string, opts?: { auto?: boolean; className?: string }) => (
     <label className={`flex min-w-0 flex-col gap-1 text-sm ${opts?.className ?? ""}`}>
       <span className="truncate text-slate-400">{label}</span>
@@ -248,7 +254,7 @@ export default function DxfConverter({ onResult, onCheck }: Props) {
   const tNow = num(form.thickness);
   const sheetNow = `${num(form.sheet_x)}x${num(form.sheet_y)}`;
   const ADV: TextKey[] = ["pierce_len", "approach_len", "arc_radius", "overcut", "out_arc_radius", "margin", "part_gap", "repair_gap"];
-  const changed = ADV.filter((k) => form[k].trim() !== "").length + (form.gap_mode !== "bridge" ? 1 : 0);
+  const changed = ADV.filter((k) => form[k].trim() !== "").length + (form.gap_mode !== "bridge" ? 1 : 0) + (form.corner_loops ? 0 : 1) + (form.rotate_parts ? 0 : 1);
 
   return (
     <section className="flex flex-col gap-4" aria-label="Převod DXF na LST">
@@ -458,13 +464,37 @@ export default function DxfConverter({ onResult, onCheck }: Props) {
             <span className="text-slate-400">Mezery v kresbě nad 0,1 mm</span>
             <div className="segmented" role="group" aria-label="Mezery v kresbě">
               <button type="button" aria-pressed={form.gap_mode === "bridge"}
-                      onClick={() => setForm({ ...form, gap_mode: "bridge" })}>můstky</button>
+                      onClick={() => setForm({ ...form, gap_mode: "bridge", corner_loops: true, rotate_parts: true })}>můstky</button>
               <button type="button" aria-pressed={form.gap_mode === "join"}
                       onClick={() => setForm({ ...form, gap_mode: "join" })}>spojit</button>
             </div>
           </div>
           <p className="-mt-1 text-xs text-slate-500">
             Můstky: mezera zůstane nepropálená, úseky mezi ní se pálí zvlášť. Spojit: mezera se propálí rovnou čarou.
+          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span className="text-slate-400">Otáčet díly o 90°</span>
+            <div className="segmented" role="group" aria-label="Otáčet díly">
+              <button type="button" aria-pressed={form.rotate_parts}
+                      onClick={() => setForm({ ...form, rotate_parts: true })}>ano</button>
+              <button type="button" aria-pressed={!form.rotate_parts}
+                      onClick={() => setForm({ ...form, rotate_parts: false })}>ne</button>
+            </div>
+          </div>
+          <p className="-mt-1 text-xs text-slate-500">
+            Díl se otočí, jen když se tak na tabuli vejde víc kusů nebo zabere méně místa. Vypněte, když záleží na směru válcování.
+          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span className="text-slate-400">Smyčky na rozích (od 8 mm)</span>
+            <div className="segmented" role="group" aria-label="Smyčky na rozích">
+              <button type="button" aria-pressed={form.corner_loops}
+                      onClick={() => setForm({ ...form, corner_loops: true })}>ano</button>
+              <button type="button" aria-pressed={!form.corner_loops}
+                      onClick={() => setForm({ ...form, corner_loops: false })}>ne</button>
+            </div>
+          </div>
+          <p className="-mt-1 text-xs text-slate-500">
+            Jako TruTops: na pravoúhlém vnějším rohu laser objede malou smyčku v odpadu, aby se roh nepřepálil.
           </p>
           {changed > 0 && (
             <button

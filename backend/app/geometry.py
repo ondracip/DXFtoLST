@@ -94,6 +94,14 @@ class Seg:
         c = None if self.c is None else (self.c[0] + dx, self.c[1] + dy)
         return replace(self, p0=(self.p0[0] + dx, self.p0[1] + dy), p1=(self.p1[0] + dx, self.p1[1] + dy), c=c)
 
+    def rotated90(self) -> "Seg":
+        """Otočení o 90° proti směru hodin kolem počátku: (x, y) -> (-y, x); smysl oblouku zůstává."""
+        def r(p: Point) -> Point:
+            return (-p[1], p[0])
+        c = None if self.c is None else r(self.c)
+        a0 = self.a0 + 0.5 * math.pi if self.c is not None else self.a0
+        return replace(self, p0=r(self.p0), p1=r(self.p1), c=c, a0=a0)
+
     def split(self, t: float) -> Tuple["Seg", "Seg"]:
         """Rozdělí prvek v parametru t∈(0,1); koncové body zůstávají přesné."""
         m = self.point_at(t)
@@ -176,6 +184,9 @@ class Contour:
 
     def translated(self, dx: float, dy: float) -> "Contour":
         return Contour([s.translated(dx, dy) for s in self.segs], self.id)
+
+    def rotated90(self) -> "Contour":
+        return Contour([s.rotated90() for s in self.segs], self.id)
 
     def rotated(self, k: int, t: float) -> "Contour":
         """Kontura začínající v bodě t∈[0,1] prvku k (směr jízdy se nemění)."""

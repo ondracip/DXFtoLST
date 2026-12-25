@@ -40,8 +40,9 @@ from .leadin import (
     make_exit_arc,
     make_lead_in,
 )
-from .layout import grid_offsets, shelf_pack
+from .layout import grid_offsets, grid_used_area, shelf_pack_rotating
 from .models import Operation, Plan
+from .profiles import profile_for
 from .ordering import Item, Option, is_valid, optimize
 from .topology import Node, build_topology
 
@@ -436,7 +437,18 @@ class Router:
                 polys.append(z)
             if not polys:
                 return [a, b]
-            obst = unary_union(polys).simplify(0.3)
+            # každá souvislá skupina výpalků → její konvexní obálka (málo vrcholů, rychlý graf);
+            # skupina, ve které leží začátek nebo cíl přejezdu (záliv dílu), zůstane ve skutečném tvaru
+            merged = unary_union(polys)
+            comps = [g for g in getattr(merged, "geoms", [merged]) if g.geom_type == "Polygon"]
+            parts = []
+            for g in comps:
+                hull = g.convex_hull
+                if hull.contains(ends[0]) or hull.contains(ends[1]):
+                    parts.append(g.simplify(0.5))
+                else:
+                    parts.append(hull)
+            obst = unary_union(parts)
             if obst.contains(ends[0]) or obst.contains(ends[1]):
                 return None
             probe = obst.buffer(-1e-3)
@@ -451,14 +463,46 @@ class Router:
                     for x, y in list(ring.coords)[:-1]:
                         if win.contains(ShPoint(x, y)):
                             pts.append((float(x), float(y)))
-            if len(pts) > 1500:
-                continue
+            if len(pts) > 600:
+                return None
             path = _visibility_path(pts, probe, self.cfg.cross_eps)
             if path is not None:
                 return path
         return None
 
 # ===================================================================== plánovač
+def _with_corner_loops(contour: Contour, L: float) -> Contour:
+    """Smyčky na ostrých vnějších rozích jako v programech TruTops (8–30 mm).
+
+    Na pravoúhlém vypouklém rohu mezi dvěma úsečkami hlava přejede roh o ``L`` ve směru hrany, opíše
+    oblouk R = ``L`` o 270° do odpadu (doleva, G03) a po prodloužení další hrany se vrátí do rohu.
+    Roh se tak řeže bez zastavení a nepřepálí se. Ve vzorech TruTops jsou smyčky jen na pravých úhlech
+    vnějších obrysů (díry ani jiné úhly je nemají), proto se dělají jen tam.
+    """
+    segs = contour.segs
+    n = len(segs)
+    out: List[Seg] = []
+    for i, s in enumerate(segs):
+        out.append(s)
+        nxt = segs[(i + 1) % n]
+        if i == n - 1 or s.is_arc or nxt.is_arc or s.length < 3 * L or nxt.length < 3 * L:
+            continue
+        d1 = s.tangent_at(1.0)
+        d2 = nxt.tangent_at(0.0)
+        turn = math.degrees(math.atan2(d1[0] * d2[1] - d1[1] * d2[0], d1[0] * d2[0] + d1[1] * d2[1]))
+        if not (-95.0 <= turn <= -85.0):      # vypouklý pravý úhel obrysu (CW, odpad vlevo)
+            continue
+        V = s.p1
+        P1 = (V[0] + L * d1[0], V[1] + L * d1[1])
+        nl = (-d1[1], d1[0])
+        C = (P1[0] + L * nl[0], P1[1] + L * nl[1])
+        P2 = (V[0] - L * d2[0], V[1] - L * d2[1])
+        a0 = math.atan2(P1[1] - C[1], P1[0] - C[0])
+        arc = replace(Seg.arc(C, L, a0, 1.5 * math.pi), p0=P1, p1=P2)
+        out += [Seg.line(V, P1), arc, Seg.line(P2, V)]
+    return Contour(out, contour.id)
+
+
 class _Planner:
     def __init__(self, nodes: List[Node], settings: Settings, sheet_inner: Polygon, warnings: List[str],
                  part_of: Optional[Dict[int, int]] = None):
@@ -485,6 +529,7 @@ class _Planner:
                     "bezkolizní nájezd do odpadu – použit nouzový, zkontrolujte ručně."
                 )
         self.router = Router(settings.plan)
+        self.corner_loop = profile_for(settings.tech.profile_thickness)[0].corner_loop if settings.corner_loops else 0.0
 
     # ---------------------------------------------------------------- pomocné
     def _subtree(self, root: int) -> List[int]:
@@ -528,6 +573,8 @@ class _Planner:
         lc = self.cfg.lead
         reg = self.regions[node.id]
         contour = node.contour.rotated(cand.k, cand.t)
+        if node.kind == "outer" and self.corner_loop > 0 and not contour.has_bridges:
+            contour = _with_corner_loops(contour, self.corner_loop)
         over_len = min(lc.overcut, 0.5 * contour.length)
         overcut = contour.prefix(over_len) if over_len > 1e-6 else []
         if overcut:
@@ -724,8 +771,8 @@ def spacing_warnings(settings: Settings) -> List[str]:
         elif gap < t - 1e-9:
             out.append(f"Mezera mezi kusy {gap:g} mm je menší než tloušťka plechu {t:g} mm – "
                        "můstek mezi kusy se může přepálit nebo zkroutit.")
-    if margin < t - 1e-9:
-        out.append(f"Odsazení od okraje tabule {margin:g} mm je menší než tloušťka plechu {t:g} mm – "
+    if margin < min(t, 10.0) - 1e-9:
+        out.append(f"Odsazení od okraje tabule {margin:g} mm je menší než {min(t, 10.0):g} mm – "
                    "kraj tabule nemusí být rovný a díl se může vyříznout neúplně.")
     return out
 
@@ -742,11 +789,23 @@ def plan_cutting(contours: List[Contour], settings: Settings) -> Plan:
     bb = [c.bounds(settings.sample_tol) for c in contours]
     minx, miny = min(b[0] for b in bb), min(b[1] for b in bb)
     maxx, maxy = max(b[2] for b in bb), max(b[3] for b in bb)
+    qty = settings.quantity
+    if settings.rotate_parts:
+        # otočit díl o 90°, když se tak vejde víc kusů nebo zaberou aspoň o 2 % menší plochu tabule
+        w0, h0 = maxx - minx, maxy - miny
+        a0 = grid_used_area(w0, h0, qty, sh.x, sh.y, sh.margin, settings.part_gap)
+        a90 = grid_used_area(h0, w0, qty, sh.x, sh.y, sh.margin, settings.part_gap)
+        if a90 < 0.98 * a0:
+            contours = [c.rotated90() for c in contours]
+            bb = [c.bounds(settings.sample_tol) for c in contours]
+            minx, miny = min(b[0] for b in bb), min(b[1] for b in bb)
+            maxx, maxy = max(b[2] for b in bb), max(b[3] for b in bb)
+            warnings.append("Díl je na tabuli otočený o 90° – vejde se tak lépe. Pokud záleží na směru "
+                            "válcování, vypněte „Otáčet díly“.")
     shifted = [c.translated(sh.margin - minx, sh.margin - miny) for c in contours]
     w, h = maxx - minx, maxy - miny
 
     # kopie dílu (mřížka); jeden kus se na tabuli vždy položí, i když se nevejde (jen varování)
-    qty = settings.quantity
     try:
         offsets = grid_offsets(w, h, qty, sh.x, sh.y, sh.margin, settings.part_gap) if qty > 1 else [(0.0, 0.0)]
     except ValueError as e:
@@ -772,8 +831,20 @@ def plan_multi(items: List[Tuple[str, List[Contour], int]], settings: Settings) 
         minx, miny = min(b[0] for b in bb), min(b[1] for b in bb)
         maxx, maxy = max(b[2] for b in bb), max(b[3] for b in bb)
         norm.append(([c.translated(-minx, -miny) for c in cs], maxx - minx, maxy - miny))
-    placed = shelf_pack([(w, h, q) for (_c, w, h), (_n, _cs, q) in zip(norm, items)],
-                        sh.x, sh.y, sh.margin, settings.part_gap)
+    placed, rot = shelf_pack_rotating([(w, h, q) for (_c, w, h), (_n, _cs, q) in zip(norm, items)],
+                                      sh.x, sh.y, sh.margin, settings.part_gap, settings.rotate_parts)
+    turned = []
+    for k, r in enumerate(rot):
+        if r:
+            cs, w, h = norm[k]
+            cs = [c.rotated90() for c in cs]
+            bb = [c.bounds(settings.sample_tol) for c in cs]
+            minx, miny = min(b[0] for b in bb), min(b[1] for b in bb)
+            norm[k] = ([c.translated(-minx, -miny) for c in cs], h, w)
+            turned.append(items[k][0])
+    if turned:
+        warnings.append(f"Otočeno o 90°, aby se díly na tabuli vešly lépe: {', '.join(turned)}. Pokud záleží na směru "
+                        "válcování, vypněte „Otáčet díly“.")
     if not placed:
         raise PlanError("Na tabuli se nevejde ani jeden kus.")
     # pořadí kusů: odspodu, zleva (jako mřížka u jednoho dílu)

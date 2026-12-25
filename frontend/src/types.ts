@@ -68,6 +68,8 @@ export interface ConvertParams {
   part_gap?: number;
   repair_gap?: number;
   gap_mode?: "bridge" | "join";
+  corner_loops?: boolean;
+  rotate_parts?: boolean;
   overcut?: number;
   out_arc_radius?: number;
   pierce_len?: number;

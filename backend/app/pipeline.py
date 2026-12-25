@@ -35,6 +35,23 @@ def _job_name(source_name: str) -> str:
     return name or "PART"
 
 
+MAX_PROGRAM_NAME = 24          # Sinumerik 840D: název programu nejvýše 24 znaků
+
+
+def _program_name(base: str, thickness: float, suffix: str, keep_tail: str = "") -> Tuple[str, str]:
+    """(zakázka, název programu) s tloušťkou v názvu, např. J0210_10_MIX_12MM_1.
+
+    Tloušťka v názvu odliší programy stejného výkresu pro různé plechy (jinak by se v řídicím systému přepsaly).
+    Desetinná tloušťka se píše s podtržítkem (1,5 mm → 1_5MM). Dlouhý název se zkrátí zprava, ale ``keep_tail``
+    (např. _MIX) a tloušťka zůstanou.
+    """
+    tag = f"{thickness:g}".replace(".", "_") + "MM"
+    room = MAX_PROGRAM_NAME - len(suffix) - len(tag) - 1 - len(keep_tail)
+    head = base[:max(1, room)].rstrip("_") or "PART"
+    job = f"{head}{keep_tail}_{tag}"
+    return job, f"{job}{suffix}"
+
+
 def _r(p: Point) -> List[float]:
     return [round(p[0], 2), round(p[1], 2)]
 
@@ -108,13 +125,14 @@ def convert_dxf(
     return _finish(plan, cfg, _job_name(source_name), warnings, n_open)
 
 
-def _finish(plan: Plan, cfg: Settings, job: str, warnings: List[str], n_open: int,
-            extra: Optional[Dict[str, Any]] = None) -> ConvertResult:
+def _finish(plan: Plan, cfg: Settings, base: str, warnings: List[str], n_open: int,
+            extra: Optional[Dict[str, Any]] = None, keep_tail: str = "") -> ConvertResult:
     now = datetime.now()
+    job, program = _program_name(base, cfg.sheet.thickness, cfg.program_suffix, keep_tail)
     meta = JobMeta(
         job=job,
-        part_id=job,
-        program_name=f"{job}{cfg.program_suffix}",
+        part_id=base,
+        program_name=program,
         date=now.strftime("%d.%m.%Y"),
         time_hms=now.strftime("%H:%M:%S"),
         repeats=cfg.repeats,
@@ -220,5 +238,5 @@ def convert_many(
         "files": [{"name": n, "requested": q, "placed": c} for (n, _cs, q), c in zip(items, counts)],
         "requested": requested,
     }
-    job = _job_name(items[0][0]) if len(items) == 1 else _job_name(PurePath(items[0][0]).stem + "_MIX")
-    return _finish(plan, cfg, job, warnings, n_open, extra)
+    base = _job_name(items[0][0])
+    return _finish(plan, cfg, base, warnings, n_open, extra, keep_tail="" if len(items) == 1 else "_MIX")

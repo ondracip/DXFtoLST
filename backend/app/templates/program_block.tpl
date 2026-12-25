@@ -73,7 +73,7 @@ MM,AT,1, 140,1,1,,'CodeSignature'                     ,,'',T
 MM,AT,1, 160,1,1,,'LabelBeforeCutActive'              ,,'Bool',Z
 C
 ZA,DA,1
-DA,3,0,'{{TABLE}}',0,'CodeSignature_NONE',0
+DA,3,{{FLUID_SPRAY}},'{{TABLE}}',0,'CodeSignature_NONE',0
 C
 ENDE_PROGRAM_PROPERTIES
 C

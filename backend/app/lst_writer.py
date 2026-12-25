@@ -280,6 +280,21 @@ def _load(name: str) -> str:
     return (TEMPLATE_DIR / name).read_bytes().decode(ENCODING)
 
 
+def _consumption_rows(plan: Plan, settings: Settings, prof) -> List[str]:
+    """CONSUMPTION_TIMES jako TruTops: skupina 1 (plyn), typ plynu (1 = O2, 2 = N2), doba řezu [s],
+    index druhu dílu, tryska [mm], tlak [bar], 0, litry plynu, 0, 0. Jeden řádek na druh dílu.
+    Hodnoty trysky, tlaku a spotřeby l/s jsou mediány z programů TruTops pro danou tloušťku."""
+    c = prof.consumption or {"gas_type": 2, "nozzle_mm": 2.70, "bar": 16.7, "l_per_s": settings.tech.gas_l_per_s}
+    types = plan.part_type if plan.types else [0] * plan.copies
+    on: Dict[int, float] = {}
+    for k, ti in enumerate(types, start=1):
+        on[ti] = on.get(ti, 0.0) + estimate_times(plan, settings.tech, part=k)["cut_s"]
+    return [
+        f"DA,1,{c['gas_type']},{s:.2f},{ti + 1},{c['nozzle_mm']:.2f},{c['bar']:.1f},0.00,{s * c['l_per_s']:.2f},0.00,0"
+        for ti, s in sorted(on.items())
+    ]
+
+
 def _used_y(plan: Plan) -> float:
     """Horní hrana nejvyššího kusu na tabuli."""
     if plan.types:
@@ -296,7 +311,7 @@ def build_context(plan: Plan, meta: JobMeta, settings: Settings, nc_bytes: int, 
     part_min = total_min / n                       # čas jednoho kusu
     cut_len = plan.cut_length                      # celý program
     part_cut_len = cut_len / n
-    gas = t["cut_s"] * settings.tech.gas_l_per_s
+    cons_rows = _consumption_rows(plan, settings, prof)
     if plan.types:
         # více různých dílů: řádky podle druhu dílu (PARTS_IN_PROGRAM) a podle kusu (POS, PARTORDER)
         ids = [t["id"] for t in plan.types]
@@ -393,8 +408,9 @@ def build_context(plan: Plan, meta: JobMeta, settings: Settings, nc_bytes: int, 
         "PIP_BLOCK": pip_block,
         "POS_COUNT": str(n),
         "REMNANT_S": "0.00",
-        "CONSUMPTION_N": "1",
-        "CONSUMPTION_ROWS": f"DA,1,2,{t['total_s']:.2f},1,2.70,16.7,0.00,{gas:.2f},0.00,0\n",
+        "CONSUMPTION_N": str(len(cons_rows)),
+        "CONSUMPTION_ROWS": "".join(r + "\n" for r in cons_rows),
+        "FLUID_SPRAY": str(prof.fluid_spray),
     }
 
 

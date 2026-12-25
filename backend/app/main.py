@@ -67,6 +67,8 @@ class ConvertParams(BaseModel):
     join_tol: Optional[float] = Field(None, gt=0, le=1)
     repair_gap: Optional[float] = Field(None, ge=0, le=5)
     gap_mode: Optional[Literal["bridge", "join"]] = None
+    corner_loops: Optional[bool] = None
+    rotate_parts: Optional[bool] = None
     optimize_order: Optional[bool] = None
 
     def overrides(self) -> Dict[str, Any]:

@@ -7,6 +7,8 @@ a statické bloky v ``templates/`` (LTT_STAMM apod.).
 """
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Tuple
 
@@ -47,9 +49,24 @@ def thickness_rules(t: float) -> Dict[str, float]:
         "line_clearance": _r(max(0.25, 0.05 * t)),
         "min_segment_len": _r(max(4.0, 0.8 * t)),
         "route_clearance": _r(max(3.0, 0.6 * t)),
-        "margin": _r(max(10.0, 2.0 * t)),
-        "part_gap": _r(max(10.0, 2.0 * t)),
+        # okraj tabule: TruTops 10 mm u všech tlouštěk (74 programů 2–30 mm)
+        "margin": 10.0,
+        "part_gap": part_gap_for(t, measured),
     }
+
+
+def part_gap_for(t: float, measured: Dict[str, float]) -> float:
+    """Výchozí mezera mezi kusy [mm].
+
+    TruTops skládá díly s mezerou kolem 10 mm (2–6 mm) a 11–12 mm (8–30 mm). Aplikace ale potřebuje,
+    aby se nájezd obrysu vešel do mezery i s odstupem propalu od sousedního dílu: dosah nájezdu
+    (propal + přísun + poloměr) + odstup propalu. U tenkého plechu tak vychází 10–12 mm jako v TruTops,
+    u silného víc (20 mm: 18, 30 mm: 30) – pořád méně než dřívější dvojnásobek tloušťky (40 a 60 mm).
+    """
+    reach = measured["pierce_len"] + measured["approach_len"] + measured["arc_radius"]
+    pc = min(max(1.5, 0.4 * t), 0.9 * (measured["pierce_len"] + measured["approach_len"]))
+    base = 10.0 if t < 7.5 else 12.0
+    return float(max(base, math.ceil(reach + pc)))
 
 
 @dataclass(frozen=True)
@@ -148,6 +165,8 @@ class Settings:
     join_tol: float = 0.01           # tolerance spojování koncových bodů v DXF [mm]
     repair_gap: float = 2.0          # automaticky spojit mezery v kresbě do této vzdálenosti [mm] (0 = vypnuto)
     gap_mode: str = "bridge"         # mezery nad 0,1 mm: "bridge" = ponechat jako můstky, "join" = spojit
+    rotate_parts: bool = True        # otočit díly o 90°, když se tak na tabuli vejdou lépe
+    corner_loops: bool = True        # smyčky na pravoúhlých vnějších rozích (TruTops, 8–30 mm)
     sample_tol: float = 0.01         # chordální tolerance vzorkování oblouků [mm]
     repeats: int = 1                 # počet opakování programu (SollAnzahl)
     quantity: int = 1                # počet kusů (kopií dílu) na jedné tabuli
@@ -219,6 +238,12 @@ class Settings:
             sheet_over["x"] = float(m["sheet_x"])
         if "sheet_y" in m:
             sheet_over["y"] = float(m["sheet_y"])
+        # přejezdy vedou mezerami mezi díly: odstup objížďky nejvýš 40 % mezery, jinak se do užší mezery
+        # nevejde a hlava by jela nad vyříznutými díly (TruTops jezdí i 11,6mm mezerami u 25 mm)
+        if "route_clearance" not in o:
+            gap_now = float(m.get("part_gap", self.part_gap))
+            rc = float(m.get("route_clearance", self.plan.route_clearance))
+            m["route_clearance"] = _r(min(rc, max(1.0, 0.4 * gap_now)))
         qty = int(m.get("quantity", self.quantity))
         if not (1 <= qty <= MAX_QUANTITY):
             raise ValueError(f"Počet kusů musí být 1–{MAX_QUANTITY}.")
@@ -231,6 +256,8 @@ class Settings:
             join_tol=m.get("join_tol", self.join_tol),
             repair_gap=float(m.get("repair_gap", self.repair_gap)),
             gap_mode=str(m.get("gap_mode", self.gap_mode)),
+            corner_loops=bool(m.get("corner_loops", self.corner_loops)),
+            rotate_parts=bool(m.get("rotate_parts", self.rotate_parts)),
             quantity=qty,
             part_gap=float(m.get("part_gap", self.part_gap)),
         )

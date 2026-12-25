@@ -34,6 +34,9 @@ class Profile:
     lead_in_row: str
     lead: Optional[Dict[str, float]]   # nájezd změřený z NC programů TruTops
     einst: Optional[Dict[str, Any]] = None   # postup evap_einst: parametry EINST, předřez, přechod na LTT2
+    consumption: Optional[Dict[str, Any]] = None   # plyn / tryska / tlak / l/s pro CONSUMPTION_TIMES
+    fluid_spray: int = 0                     # PROGRAM_PROPERTIES FluidSprayMode (TruTops: 1 od 15 mm)
+    corner_loop: float = 0.0                 # smyčka na ostrém vnějším rohu [mm] (0 = bez smyček)
 
 
 @lru_cache(maxsize=1)
@@ -46,6 +49,8 @@ def all_profiles() -> List[Profile]:
             evap_speed_mpm=float(v["evap_speed_mpm"]), power_w=int(v["power_w"]),
             nozzle=v["nozzle"], sheet_tol=tuple(v["sheet_tol"]), lead_in_row=v["lead_in_row"],
             lead=v.get("lead"), einst=v.get("einst"),
+            consumption=v.get("consumption"), fluid_spray=int(v.get("fluid_spray", 0)),
+            corner_loop=float(v.get("corner_loop", 0.0)),
         )
         for v in raw.values()
     ]
