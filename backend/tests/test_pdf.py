@@ -77,8 +77,8 @@ def drawing(scale=2.0, poly=False, same_width=False, split=True, text="Měřítk
 def test_finds_part_with_holes(kw) -> None:
     r = read_pdf(drawing(**kw))
     s = kw.get("scale", 2.0)
-    assert r["scale"] == s
     p = r["parts"][0]
+    assert p["scale"] == s and p["scale_from"] == "text"
     assert p["w"] * s == pytest.approx(200, abs=0.1) and p["h"] * s == pytest.approx(120, abs=0.1)
     kinds = sorted("".join(sorted(x["t"][0] for x in loop)) for loop in p["inner"])
     assert kinds == ["aall", "c", "c", "c", "c"]
@@ -129,5 +129,43 @@ def test_api() -> None:
     from app.main import app
 
     r = TestClient(app).post("/api/pdf", files={"file": ("a.pdf", drawing())})
-    assert r.status_code == 200 and r.json()["scale"] == 2 and len(r.json()["parts"][0]["inner"]) == 5
+    assert r.status_code == 200 and r.json()["parts"][0]["scale"] == 2 and len(r.json()["parts"][0]["inner"]) == 5
     assert TestClient(app).post("/api/pdf", files={"file": ("a.pdf", b"x")}).status_code == 422
+
+
+def test_scale_from_dimensions_vertical_text_and_label() -> None:
+    """Díl přes skoro celou stránku, bez rámečku a měřítka: rozměr dají kóty, tloušťku a kusy popisek."""
+    buf = io.BytesIO()
+    c = canvas_mod.Canvas(buf, pagesize=(297 * MM, 210 * MM))
+    c.scale(MM, MM)
+    W, H, k, ox, oy = 1750, 1330, 1 / 7.3, 30, 20
+    c.setLineWidth(0.5)
+    c.rect(ox, oy, W * k, H * k)
+    c.setLineWidth(0.18)
+
+    def arrow(x, y, dx, dy):
+        p = c.beginPath()
+        p.moveTo(x, y)
+        p.lineTo(x + 3 * dx - 0.5 * dy, y + 3 * dy + 0.5 * dx)
+        p.lineTo(x + 3 * dx + 0.5 * dy, y + 3 * dy - 0.5 * dx)
+        p.close()
+        c.drawPath(p, stroke=0, fill=1)
+
+    x1, y1 = ox + W * k, oy + H * k
+    c.line(ox, 10, x1, 10); c.line(ox, oy, ox, 8); c.line(x1, oy, x1, 8)                    # noqa: E702
+    arrow(ox, 10, 1, 0); arrow(x1, 10, -1, 0)                                              # noqa: E702
+    c.line(20, oy, 20, y1); c.line(ox, oy, 18, oy); c.line(ox, y1, 18, y1)                  # noqa: E702
+    arrow(20, oy, 0, 1); arrow(20, y1, 0, -1)                                              # noqa: E702
+    c.setFont("Helvetica", 4)
+    c.drawString(140, 11, "1750")
+    c.drawString(120, 100, "20mm, S235JR, 6x")
+    c.saveState()
+    c.translate(19, 100)
+    c.rotate(90)
+    c.drawString(0, 0, "1330")
+    c.restoreState()
+    c.save()
+    p = read_pdf(buf.getvalue())["parts"][0]
+    assert p["scale_from"] == "dims" and p["checked"] == [2, 2]
+    assert p["w"] * p["scale"] == pytest.approx(W, abs=0.3) and p["h"] * p["scale"] == pytest.approx(H, abs=0.3)
+    assert p["label"]["thickness"] == 20 and p["label"]["quantity"] == 6 and p["label"]["material"] == "S235JR"

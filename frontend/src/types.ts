@@ -124,10 +124,21 @@ export interface PdfPart {
   h: number;
   page: number;
   table: boolean;                 // vypadá jako rohové razítko
+  scale: number | null;           // měřítko (5 = 1:5), null = nenalezeno
+  scale_from: "dims" | "text" | null; // z kót, nebo jen z textu razítka
+  checked: [number, number];      // kolik přečtených kót odpovídá kresbě
+  label: { thickness?: number | null; quantity?: number | null; material?: string | null }; // popisek „20mm, S235JR, 6x“
+}
+
+/** Výkres předaný do převodu na LST; tloušťka a kusy jen když jsou ve výkresu napsané. */
+export interface Incoming {
+  file: File;
+  qty?: number;
+  thickness?: number;
 }
 
 export interface PdfResult {
   parts: PdfPart[];               // nejpravděpodobnější díl první
-  scale: number | null;           // měřítko z razítka (5 = 1:5), null = nenalezeno
   pages: number;
+  views: boolean;                 // více detailů a řezů: nejspíš ohýbaný díl, z PDF nejde rozvinout
 }

@@ -94,8 +94,9 @@ Počítá se celé v prohlížeči (`frontend/src/dxfgen.ts`), server není pot�
 zablokuje, méně než 2 mm materiálu mezi konturami jen upozorní. Testy: `backend/tests/test_generator.py` (Node 22.18+).
 
 - **Popis textem** (`frontend/src/textparse.ts`): pevná pravidla pro češtinu, bez AI; co nepoznají, vypíší.
-- **Výkres PDF** (`POST /api/pdf`, `backend/app/pdf_reader.py`): čáry přímo z vektorového PDF, uživatel vybere díl a potvrdí
-  šířku (měřítko). Skeny a obrázky aplikace nečte.
+- **Výkres PDF** (`POST /api/pdf`, `backend/app/pdf_reader.py`): čáry přímo z vektorového PDF, i pro více výkresů
+  najednou. Měřítko se bere z kót (vyplněné šipky + číslo), jinak z razítka; uživatel vybere díl a šířku potvrdí. Popisek
+  typu „20mm, S235JR, 6x“ se přenese do převodu jako tloušťka a počet kusů. Skeny, obrázky a ohýbané díly aplikace nečte.
 
 ## Kde jsou „hardcodované“ hodnoty
 

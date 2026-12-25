@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent } from "react";
 import { ApiError, checkDxf, convertDxf, convertMany, downloadLst, fetchLeadDefaults } from "../api";
-import type { CheckIssue, CheckResult, ConvertParams, ConvertResponse } from "../types";
+import type { CheckIssue, CheckResult, ConvertParams, ConvertResponse, Incoming } from "../types";
 
 const MAX_BYTES = 25 * 1024 * 1024; // shodně s backendem
 
@@ -94,12 +94,12 @@ interface Props {
   onResult: (result: ConvertResponse | null) => void;
   /** Předá výsledek kontroly DXF (nebo null) – náhled ho vykreslí červeně. */
   onCheck: (check: CheckResult | null) => void;
-  /** Výkres z generátoru; přidá se do seznamu stejně jako nahraný soubor. */
-  incoming?: File | null;
+  /** Výkresy ze záložky DXF; přidají se do seznamu stejně jako nahrané soubory, i s tloušťkou a kusy z výkresu. */
+  incoming?: Incoming[];
 }
 
 export default function DxfConverter({ onResult, onCheck, incoming }: Props) {
-  const [files, setFiles] = useState<{ file: File; qty: string }[]>([]);
+  const [files, setFiles] = useState<{ file: File; qty: string; thickness?: number }[]>([]);
   const [active, setActive] = useState(0);
   const file: File | null = files[active]?.file ?? files[0]?.file ?? null;
   const multi = files.length > 1;
@@ -163,7 +163,7 @@ export default function DxfConverter({ onResult, onCheck, incoming }: Props) {
   }, [file, multi, form.thickness, form.quantity, form.sheet_x, form.sheet_y, form.margin, form.part_gap, form.repair_gap, form.gap_mode, form.corner_loops, form.rotate_parts]);
 
   const addFiles = useCallback(
-    (list: FileList | File[] | null | undefined) => {
+    (list: FileList | File[] | null | undefined, known?: Incoming[]) => {
       const arr = Array.from(list ?? []);
       if (arr.length === 0) return;
       abortRef.current?.abort();
@@ -180,7 +180,7 @@ export default function DxfConverter({ onResult, onCheck, incoming }: Props) {
       }
       setFiles((prev) => {
         const keep = prev.filter((p) => !arr.some((a) => a.name === p.file.name));
-        const next = [...keep, ...arr.map((f) => ({ file: f, qty: "1" }))];
+        const next = [...keep, ...arr.map((f, i) => ({ file: f, qty: String(known?.[i].qty ?? 1), thickness: known?.[i].thickness }))];
         setActive(next.length - 1);
         return next.slice(0, 30);
       });
@@ -190,7 +190,10 @@ export default function DxfConverter({ onResult, onCheck, incoming }: Props) {
   );
 
   useEffect(() => {
-    if (incoming) addFiles([incoming]);
+    if (!incoming?.length) return;
+    addFiles(incoming.map((i) => i.file), incoming);
+    const { thickness, qty } = incoming[0];
+    setForm((f) => ({ ...f, thickness: thickness ? String(thickness) : f.thickness, quantity: qty ? String(qty) : f.quantity }));
   }, [incoming, addFiles]);
 
   const removeFile = (k: number) => {
@@ -257,6 +260,7 @@ export default function DxfConverter({ onResult, onCheck, incoming }: Props) {
   );
 
   const loading = status.kind === "loading";
+  const mixed = files.filter((f) => f.thickness !== undefined && f.thickness !== num(form.thickness));
   const tNow = num(form.thickness);
   const sheetNow = `${num(form.sheet_x)}x${num(form.sheet_y)}`;
   const ADV: TextKey[] = ["pierce_len", "approach_len", "arc_radius", "overcut", "out_arc_radius", "margin", "part_gap", "repair_gap"];
@@ -362,6 +366,13 @@ export default function DxfConverter({ onResult, onCheck, incoming }: Props) {
             Kliknutím na název zobrazíte kontrolu výkresu.
           </p>
         </div>
+      )}
+
+      {mixed.length > 0 && (
+        <p role="alert" className="rounded-lg border border-amber-700/60 bg-amber-950/60 px-3 py-2 text-sm text-amber-200">
+          Podle výkresu je z jiné tloušťky: {mixed.map((f) => `${f.file.name} (${String(f.thickness).replace(".", ",")} mm)`).join(", ")}.
+          Odeberte tyto díly, nebo opravte tloušťku.
+        </p>
       )}
 
       <fieldset className="card" disabled={loading}>

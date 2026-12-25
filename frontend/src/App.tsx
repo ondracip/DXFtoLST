@@ -9,7 +9,7 @@ import type { PdfState } from "./components/PdfImport";
 import { build, initialDrafts } from "./dxfgen";
 import type { ShapeKind } from "./dxfgen";
 import { pingHealth } from "./api";
-import type { CheckResult, ConvertResponse } from "./types";
+import type { CheckResult, ConvertResponse, Incoming } from "./types";
 
 export default function App() {
   const [result, setResult] = useState<ConvertResponse | null>(null);
@@ -22,14 +22,15 @@ export default function App() {
   const [drafts, setDrafts] = useState(initialDrafts);
   const [drawName, setDrawName] = useState("");
   const [selected, setSelected] = useState<number | null>(null);
-  const [incoming, setIncoming] = useState<File | null>(null);
+  const [incoming, setIncoming] = useState<Incoming[]>([]);
   const drawing = useMemo(() => build(shape, drafts[shape]), [shape, drafts]);
   const [source, setSource] = useState<"form" | "pdf">("form");
-  const [pdf, setPdf] = useState<PdfState | null>(null);
-  const [pdfName, setPdfName] = useState("");
-  const fromPdf = useMemo(() => pdfDrawing(pdf), [pdf]);
-  const use = (f: File) => {
-    setIncoming(f);
+  const [pdfs, setPdfs] = useState<PdfState[]>([]);
+  const [pdfActive, setPdfActive] = useState(0);
+  const fromPdfs = useMemo(() => pdfs.map(pdfDrawing), [pdfs]);
+  const fromPdf = fromPdfs[pdfActive] ?? null;
+  const use = (items: Incoming[]) => {
+    setIncoming(items);
     setTab("convert");
     window.scrollTo({ top: 0 });
   };
@@ -104,7 +105,7 @@ export default function App() {
                 <button type="button" aria-pressed={source === "pdf"} onClick={() => setSource("pdf")}>Výkres PDF</button>
               </div>
               {source === "pdf" ? (
-                <PdfImport state={pdf} drawing={fromPdf} name={pdfName} onState={setPdf} onName={setPdfName} onUse={use} />
+                <PdfImport items={pdfs} drawings={fromPdfs} active={pdfActive} onItems={setPdfs} onActive={setPdfActive} onUse={use} />
               ) : (
               <DxfGenerator
                 kind={shape}
@@ -124,7 +125,7 @@ export default function App() {
                   setDrafts((all) => ({ ...all, [k]: d }));
                   setSelected(null);
                 }}
-                onUse={use}
+                onUse={(file) => use([{ file }])}
               />
               )}
             </div>
