@@ -1,4 +1,4 @@
-import type { CheckResult, ConvertParams, ConvertResponse, LeadDefaults } from "./types";
+import type { CheckResult, ConvertParams, ConvertResponse, LeadDefaults, PdfResult } from "./types";
 
 const API_BASE: string = import.meta.env.VITE_API_BASE ?? "";
 
@@ -64,6 +64,15 @@ export async function fetchLeadDefaults(thickness: number, signal?: AbortSignal)
   const res = await fetch(`${API_BASE}/api/lead-defaults?thickness=${encodeURIComponent(thickness)}`, { signal });
   if (!res.ok) throw new ApiError(res.status, await errorMessage(res));
   return (await res.json()) as LeadDefaults;
+}
+
+/** Díly nalezené ve výkresu PDF z CADu. */
+export async function readPdf(file: File): Promise<PdfResult> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(`${API_BASE}/api/pdf`, { method: "POST", body: form });
+  if (!res.ok) throw new ApiError(res.status, await errorMessage(res));
+  return (await res.json()) as PdfResult;
 }
 
 /** Base64 -> bajty (LST je v cp1250, proto se nesmí převádět přes text). */

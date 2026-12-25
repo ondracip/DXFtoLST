@@ -146,6 +146,23 @@ async def check(file: UploadFile = File(...), params: str = Form("{}")) -> Dict[
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@app.post("/api/pdf")
+async def pdf_parts(file: UploadFile = File(...)) -> Dict[str, Any]:
+    """Díly (obrys + otvory) nalezené ve vektorovém PDF; měřítko a výběr potvrzuje uživatel ve frontendu."""
+    try:
+        from .pdf_reader import PdfError, read_pdf
+    except ImportError as exc:      # místní instalace bez nové knihovny – zbytek aplikace musí běžet dál
+        raise HTTPException(status_code=501, detail="Chybí knihovna pro PDF. Ve složce backend spusťte: "
+                            ".venv\\Scripts\\python.exe -m pip install -r requirements.txt") from exc
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Soubor je příliš velký (limit 25 MB).")
+    try:
+        return await run_in_threadpool(read_pdf, content)
+    except PdfError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @app.get("/api/health")
 def health() -> Dict[str, str]:
     return {"status": "ok"}

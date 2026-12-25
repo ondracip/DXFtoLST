@@ -94,9 +94,11 @@ interface Props {
   onResult: (result: ConvertResponse | null) => void;
   /** Předá výsledek kontroly DXF (nebo null) – náhled ho vykreslí červeně. */
   onCheck: (check: CheckResult | null) => void;
+  /** Výkres z generátoru; přidá se do seznamu stejně jako nahraný soubor. */
+  incoming?: File | null;
 }
 
-export default function DxfConverter({ onResult, onCheck }: Props) {
+export default function DxfConverter({ onResult, onCheck, incoming }: Props) {
   const [files, setFiles] = useState<{ file: File; qty: string }[]>([]);
   const [active, setActive] = useState(0);
   const file: File | null = files[active]?.file ?? files[0]?.file ?? null;
@@ -186,6 +188,10 @@ export default function DxfConverter({ onResult, onCheck }: Props) {
     },
     [onResult],
   );
+
+  useEffect(() => {
+    if (incoming) addFiles([incoming]);
+  }, [incoming, addFiles]);
 
   const removeFile = (k: number) => {
     abortRef.current?.abort();

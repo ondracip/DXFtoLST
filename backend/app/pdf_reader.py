@@ -1,0 +1,391 @@
+"""Čáry z vektorového PDF (výkres vytištěný z CADu) -> uzavřené díly, ze kterých si uživatel vybere.
+
+Bere se přímo geometrie v PDF, nic se neodhaduje z obrázku. Sken nebo fotka v PDF čáry nemá -> srozumitelná chyba.
+
+Postup: čáry se rozdělí podle tloušťky pera (obrys bývá silnější než kóty a osy), čárkované se vynechají,
+v každé skupině se spojí do uzavřených kontur a ty se podle zanoření složí na díly (obrys + otvory).
+Rámeček a rohové razítko se poznají podle velikosti a polohy vůči stránce.
+"""
+from __future__ import annotations
+
+import io
+import math
+import re
+from collections import defaultdict
+from typing import Any, Dict, List, Optional, Tuple
+
+from pdfminer.high_level import extract_pages
+from pdfminer.layout import LAParams, LTChar, LTContainer, LTCurve, LTFigure, LTImage, LTTextLine
+from pdfminer.pdfdocument import PDFPasswordIncorrect
+from pdfminer.pdfparser import PDFSyntaxError
+
+from .chain import build_contours
+from .geometry import Point, Seg, dist
+from .topology import build_topology
+
+PT = 25.4 / 72.0            # bod PDF -> mm na papíře
+TOL = 0.03                  # [mm na papíře] spojení konců čar; PDF má souřadnice zaokrouhlené
+GAP = 0.12                  # [mm na papíře] větší nepřesnost v napojení čar
+ARC_TOL = 0.012             # [mm na papíře] odchylka při rozpoznání oblouku
+MAX_PAGES = 20
+MAX_SEGS = 60_000
+MAX_PARTS = 40
+TWO_PI = 2 * math.pi
+
+
+class PdfError(Exception):
+    """PDF nejde použít jako výkres (sken, heslo, poškozený soubor)."""
+
+
+# --- oblouky ------------------------------------------------------------------------------------------------------
+
+def _circle3(a: Point, b: Point, c: Point) -> Optional[Tuple[Point, float]]:
+    ax, ay, bx, by, cx, cy = *a, *b, *c
+    d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if abs(d) < 1e-9:
+        return None
+    a2, b2, c2 = ax * ax + ay * ay, bx * bx + by * by, cx * cx + cy * cy
+    m = ((a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d, (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d)
+    return m, dist(m, a)
+
+
+def _bezier(p: List[Point], t: float) -> Point:
+    u = 1 - t
+    k = (u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t)
+    return sum(a * q[0] for a, q in zip(k, p)), sum(a * q[1] for a, q in zip(k, p))
+
+
+def _arc_through(pts: List[Point], tol: float) -> Optional[Seg]:
+    """Oblouk procházející body (start = první, konec = poslední); None, když na jedné kružnici neleží."""
+    fit = _circle3(pts[0], pts[len(pts) // 2], pts[-1])
+    if fit is None or fit[1] > 5000:
+        return None
+    c, r = fit
+    if any(abs(dist(c, p) - r) > tol for p in pts):
+        return None
+    ang = [math.atan2(p[1] - c[1], p[0] - c[0]) for p in pts]
+    steps = [(b - a + math.pi) % TWO_PI - math.pi for a, b in zip(ang, ang[1:])]
+    if not (all(s > 0 for s in steps) or all(s < 0 for s in steps)) or abs(sum(steps)) > TWO_PI + 1e-6:
+        return None
+    return Seg.arc(c, r, ang[0], sum(steps))
+
+
+def _curve(p: List[Point]) -> List[Seg]:
+    pts = [_bezier(p, i / 8) for i in range(9)]
+    if dist(pts[0], pts[-1]) < 1e-6 and max(dist(pts[0], q) for q in pts) < 1e-3:
+        return []
+    chord = Seg.line(pts[0], pts[-1])
+    if chord.length > 1e-6:
+        (x0, y0), (x1, y1) = pts[0], pts[-1]
+        if max(abs((x1 - x0) * (y - y0) - (y1 - y0) * (x - x0)) / chord.length for x, y in pts) < 0.002:
+            return [chord]
+    arc = _arc_through(pts, ARC_TOL)
+    if arc is not None:
+        return [arc]
+    fine = [_bezier(p, i / 24) for i in range(25)]
+    return [Seg.line(a, b) for a, b in zip(fine, fine[1:]) if dist(a, b) > 1e-6]
+
+
+def _merge_arcs(segs: List[Seg]) -> List[Seg]:
+    """Sousední oblouky téže kružnice spojí (kružnice bývá v PDF ze 4 křivek); celá otočka = kružnice."""
+    out: List[Seg] = []
+
+    def same(a: Seg, b: Seg) -> bool:
+        return (a.is_arc and b.is_arc and not a.is_full_circle and not b.is_full_circle and a.ccw == b.ccw
+                and dist(a.c, b.c) < 3 * ARC_TOL and abs(a.r - b.r) < 3 * ARC_TOL and dist(a.p1, b.p0) < TOL
+                and abs(a.sweep + b.sweep) < TWO_PI + 0.05)
+
+    def join(a: Seg, b: Seg) -> Seg:
+        wa, wb = abs(a.sweep), abs(b.sweep)
+        c = tuple((p * wa + q * wb) / (wa + wb) for p, q in zip(a.c, b.c))
+        r = (a.r * wa + b.r * wb) / (wa + wb)
+        sweep = a.sweep + b.sweep
+        if abs(sweep) > TWO_PI - 0.02:
+            sweep = math.copysign(TWO_PI, sweep)
+        return Seg.arc(c, r, a.a0, sweep)
+
+    for s in segs:
+        if out and same(out[-1], s):
+            out[-1] = join(out[-1], s)
+        else:
+            out.append(s)
+    while len(out) > 1 and same(out[-1], out[0]):
+        out[0] = join(out.pop(), out[0])
+    return out
+
+
+def _arcs_from_polyline(segs: List[Seg]) -> List[Seg]:
+    """Některé CADy kreslí oblouky jako řadu krátkých úseček – poznat je a vrátit z nich oblouky."""
+    n = len(segs)
+    if n < 6 or any(s.is_arc for s in segs):
+        return segs
+
+    def turn(a: Seg, b: Seg) -> float:
+        u, v = (a.p1[0] - a.p0[0], a.p1[1] - a.p0[1]), (b.p1[0] - b.p0[0], b.p1[1] - b.p0[1])
+        return math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1])
+
+    closed = dist(segs[0].p0, segs[-1].p1) < TOL
+    if closed:
+        pts = [s.p0 for s in segs]
+        fit = _circle3(pts[0], pts[n // 3], pts[2 * n // 3])
+        turns = [turn(segs[i - 1], segs[i]) for i in range(n)]
+        if (n >= 12 and fit and all(abs(dist(fit[0], p) - fit[1]) < 2 * ARC_TOL for p in pts)
+                and max(map(abs, turns)) < 0.6):
+            return [Seg.arc(fit[0], fit[1], math.atan2(pts[0][1] - fit[0][1], pts[0][0] - fit[0][0]),
+                            math.copysign(TWO_PI, sum(turns)))]
+        # začít v ostrém rohu nebo na nejdelší úsečce, aby oblouk nebyl rozdělený začátkem kontury
+        k = max(range(n), key=lambda i: segs[i].length)
+        segs = segs[k:] + segs[:k]
+    out: List[Seg] = []
+    i = 0
+    while i < n:
+        j, best = i, None
+        while j + 1 < n and abs(turn(segs[j], segs[j + 1])) < 0.45:
+            m = segs[j + 1].length / segs[i].length
+            if not 0.4 < m < 2.5:
+                break
+            j += 1
+            if j - i >= 4:
+                arc = _arc_through([s.p0 for s in segs[i:j + 1]] + [segs[j].p1], 2 * ARC_TOL)
+                if arc is None:
+                    break
+                best = (j, arc)
+        if best:
+            out.append(best[1])
+            i = best[0] + 1
+        else:
+            out.append(segs[i])
+            i += 1
+    return out
+
+
+def _heal(segs: List[Seg]) -> List[Seg]:
+    """Konce sousedních prvků přesně na sebe. Bez toho by po zvětšení 1:5 vznikly mezery, které převod bere jako můstky."""
+    n = len(segs)
+    if n < 2:
+        return segs
+    v = [((segs[i - 1].p1[0] + segs[i].p0[0]) / 2, (segs[i - 1].p1[1] + segs[i].p0[1]) / 2) for i in range(n)]
+    out: List[Seg] = []
+    for i, s in enumerate(segs):
+        a, b = v[i], v[(i + 1) % n]
+        d = dist(a, b)
+        if d < 1e-6:
+            continue
+        if not s.is_arc:
+            out.append(Seg.line(a, b))
+            continue
+        r = max(s.r, d / 2)
+        h = math.sqrt(max(0.0, r * r - d * d / 4))
+        big = abs(s.sweep) > math.pi
+        side = (1 if s.ccw else -1) * (-1 if big else 1)
+        c = ((a[0] + b[0]) / 2 - side * h * (b[1] - a[1]) / d, (a[1] + b[1]) / 2 + side * h * (b[0] - a[0]) / d)
+        w = 2 * math.asin(min(1.0, d / 2 / r))
+        out.append(Seg.arc(c, r, math.atan2(a[1] - c[1], a[0] - c[0]), math.copysign(TWO_PI - w if big else w, s.sweep)))
+    return out
+
+
+# --- čtení PDF ----------------------------------------------------------------------------------------------------
+
+def _walk(item: Any, curves: List[LTCurve], texts: List[Tuple[str, float, float]], images: List[Any]) -> None:
+    if isinstance(item, LTCurve):
+        curves.append(item)
+    elif isinstance(item, LTImage):
+        images.append(item)
+    elif isinstance(item, LTTextLine):
+        texts.append((item.get_text().strip(), item.x0 * PT, item.y0 * PT))
+    elif isinstance(item, LTFigure):
+        line = "".join(c.get_text() for c in item if isinstance(c, LTChar))   # texty uvnitř vloženého výkresu
+        if line.strip():
+            texts.append((line.strip(), item.x0 * PT, item.y0 * PT))
+        for sub in item:
+            if not isinstance(sub, LTChar):
+                _walk(sub, curves, texts, images)
+    elif isinstance(item, LTContainer):
+        for sub in item:
+            _walk(sub, curves, texts, images)
+
+
+def _segments(c: LTCurve) -> List[Seg]:
+    path = getattr(c, "original_path", None) or []
+    out: List[Seg] = []
+    start = cur = None
+    for op in path:
+        kind = op[0]
+        pts = [(p[0] * PT, p[1] * PT) for p in op[1:]]
+        if kind == "m":
+            start = cur = pts[0]
+        elif cur is None:
+            continue
+        elif kind == "l":
+            if dist(cur, pts[0]) > 1e-6:
+                out.append(Seg.line(cur, pts[0]))
+            cur = pts[0]
+        elif kind in ("c", "v", "y"):
+            ctrl = pts if kind == "c" else [cur, *pts] if kind == "v" else [pts[0], pts[1], pts[1]]
+            out.extend(_curve([cur, *ctrl]))
+            cur = ctrl[-1]
+        elif kind == "h":
+            if start is not None and dist(cur, start) > 1e-6:
+                out.append(Seg.line(cur, start))
+            cur = start
+    return _merge_arcs(out)
+
+
+def _dashed(c: LTCurve) -> bool:
+    style = getattr(c, "dashing_style", None)
+    try:
+        return bool(style and style[0] and any(float(v) > 0 for v in style[0]))
+    except (TypeError, ValueError):
+        return False
+
+
+_SCALE = re.compile(r"(?<![\d.,:])(\d{1,3}(?:[.,]\d)?)\s*:\s*(\d{1,3}(?:[.,]\d)?)(?![\d:])")
+
+
+def _scale(texts: List[Tuple[str, float, float]]) -> Optional[float]:
+    """Měřítko z razítka: 1:5 -> 5 (díl je 5× větší než na papíře). Bere se jen poměr, kde je jedna strana 1."""
+    found: Dict[float, int] = defaultdict(int)
+    for t, _x, _y in texts:
+        for a, b in _SCALE.findall(t):
+            p, q = float(a.replace(",", ".")), float(b.replace(",", "."))
+            if p > 0 and q > 0 and 1.0 in (p, q) and q / p in (0.01, 0.02, 0.05, 0.1, 0.2, 0.25, 0.4, 0.5, 1, 2, 2.5, 4, 5,
+                                                                10, 15, 20, 25, 50, 100):
+                label = 3 if re.search(r"m[ěe][řr][íi]tko|scale|ma[ßs]stab", t, re.I) else 1
+                found[q / p] += label
+    return max(found, key=lambda k: found[k]) if found else None
+
+
+def _seg_json(s: Seg) -> Dict[str, Any]:
+    r6 = lambda v: round(v, 6)  # noqa: E731
+    if s.is_full_circle:
+        return {"t": "circle", "c": [r6(s.c[0]), r6(s.c[1])], "r": r6(s.r)}
+    if s.is_arc:
+        return {"t": "arc", "c": [r6(s.c[0]), r6(s.c[1])], "r": r6(s.r), "a0": round(s.a0, 9), "sweep": round(s.sweep, 9)}
+    return {"t": "line", "a": [r6(s.p0[0]), r6(s.p0[1])], "b": [r6(s.p1[0]), r6(s.p1[1])]}
+
+
+def _parts(segs: List[Seg], page: Tuple[float, float]) -> List[Dict[str, Any]]:
+    contours, _open, _spurs, _bridges, _w = build_contours(segs, TOL, GAP)
+    for c in contours:
+        c.segs = _heal(_merge_arcs(_arcs_from_polyline(c.segs)))
+    nodes = {n.id: n for n in build_topology(contours, 0.02, [])}
+    pw, ph = page
+
+    def frame(n) -> bool:
+        x0, y0, x1, y1 = n.contour.bounds(0.05)
+        return (x1 - x0 > 0.85 * pw and y1 - y0 > 0.8 * ph) or (x1 - x0 > 0.8 * pw and y1 - y0 > 0.85 * ph)
+
+    frames = {i for i, n in nodes.items() if frame(n)}
+    out = []
+
+    def visit(i: int, top: bool) -> None:
+        n = nodes[i]
+        if i in frames:
+            for k in n.children:
+                visit(k, True)
+            return
+        if not top:
+            return
+        x0, y0, x1, y1 = n.contour.bounds(0.01)
+        holes = [nodes[k] for k in n.children]
+        w, h = x1 - x0, y1 - y0
+        if w < 1.5 or h < 1.5:                        # šipky, značky drsnosti, písmena
+            return
+        out.append({
+            "outer": [_seg_json(s) for s in n.contour.segs],
+            "inner": [[_seg_json(s) for s in k.contour.segs] for k in holes],
+            "x": round(x0, 4), "y": round(y0, 4), "w": round(w, 4), "h": round(h, 4),
+            "_area": n.polygon.area, "_poly": n.polygon,
+        })
+
+    for i, n in nodes.items():
+        if n.parent is None:
+            visit(i, True)
+    return out
+
+
+def _is_table(p: Dict[str, Any], page: Tuple[float, float]) -> bool:
+    """Rohové razítko / tabulka: samé pravoúhlé čáry, uvnitř buňky na sebe nalepené, u okraje stránky."""
+    plain = all(s["t"] == "line" and (abs(s["a"][0] - s["b"][0]) < 0.05 or abs(s["a"][1] - s["b"][1]) < 0.05)
+                for loop in [p["outer"], *p["inner"]] for s in loop)
+    edge = min(p["x"], p["y"], page[0] - p["x"] - p["w"], page[1] - p["y"] - p["h"])
+    return plain and edge < 0.06 * max(page)
+
+
+def read_pdf(content: bytes) -> Dict[str, Any]:
+    """Nabídne díly nalezené v PDF. Souřadnice jsou v mm na papíře, ``scale`` = kolikrát je díl ve skutečnosti větší."""
+    if not content.lstrip()[:5] == b"%PDF-":
+        raise PdfError("Soubor není PDF.")
+    pages: List[Dict[str, Any]] = []
+    images = 0
+    try:
+        for no, layout in enumerate(extract_pages(io.BytesIO(content), maxpages=MAX_PAGES, laparams=LAParams()), 1):
+            curves: List[LTCurve] = []
+            texts: List[Tuple[str, float, float]] = []
+            imgs: List[Any] = []
+            _walk(layout, curves, texts, imgs)
+            images += len(imgs)
+            pages.append({"no": no, "size": (layout.width * PT, layout.height * PT), "curves": curves, "texts": texts})
+    except PDFPasswordIncorrect as exc:
+        raise PdfError("PDF je chráněné heslem. Uložte ho bez hesla a nahrajte znovu.") from exc
+    except (PDFSyntaxError, ValueError, TypeError, KeyError, AssertionError, IndexError, RecursionError) as exc:
+        raise PdfError("PDF se nepodařilo přečíst, soubor je zřejmě poškozený.") from exc
+
+    parts: List[Dict[str, Any]] = []
+    scale = None
+    total = 0
+    for pg in pages:
+        groups: Dict[float, List[Seg]] = defaultdict(list)
+        for c in pg["curves"]:
+            if not c.stroke or _dashed(c):
+                continue
+            segs = _segments(c)
+            total += len(segs)
+            groups[round(float(c.linewidth or 0), 2)].extend(segs)
+        if total > MAX_SEGS:
+            raise PdfError("PDF obsahuje příliš mnoho čar. Uložte do PDF jen list s dílem.")
+        scale = scale or _scale(pg["texts"])
+        found: List[Dict[str, Any]] = []
+        for width in sorted(groups, reverse=True):
+            for p in _parts(groups[width], pg["size"]):
+                p["width"] = width
+                found.append(p)
+        if len(groups) > 1:
+            # obrys a otvory mohou mít každý jinou tloušťku čáry: vložit do dílu kontury, které v něm leží
+            found.sort(key=lambda p: -p["_area"])
+            keep: List[Dict[str, Any]] = []
+            for p in found:
+                host = next((k for k in keep if k["_poly"].buffer(0.05).contains(p["_poly"])), None)
+                if host is None:
+                    keep.append(p)
+                elif p["width"] >= 0.7 * host["width"] and host["_poly"].area > 1.02 * p["_area"]:
+                    if not any(h["_poly"].intersects(p["_poly"]) for h in host.setdefault("_added", [])) and not any(
+                            _hits(loop, p) for loop in host["inner"]):
+                        host["inner"].append(p["outer"])
+                        host["_added"].append(p)
+            found = keep
+        for p in found:
+            p["page"] = pg["no"]
+            p["table"] = _is_table(p, pg["size"])
+        parts.extend(found)
+
+    if not parts:
+        if images:
+            raise PdfError("V PDF je jen obrázek (sken nebo fotka), ne čáry z CADu. Uložte výkres do PDF přímo z CADu.")
+        raise PdfError("V PDF jsem nenašel žádný uzavřený obrys dílu.")
+
+    top = max(p["width"] for p in parts)
+    # nejpravděpodobnější díl první: silná čára, otvory, velikost; razítko a tabulky nakonec
+    parts.sort(key=lambda p: (p["table"], -(2.0 if p["width"] >= 0.7 * top else 0.0) - min(len(p["inner"]), 3) * 0.5
+                              - math.log10(1 + p["_area"]) * 0.5))
+    clean = [{k: v for k, v in p.items() if not k.startswith("_")} for p in parts[:MAX_PARTS]]
+    return {"parts": clean, "scale": scale, "pages": len(pages)}
+
+
+def _hits(loop: List[Dict[str, Any]], p: Dict[str, Any]) -> bool:
+    """Leží kontura na místě otvoru, který už v dílu je?"""
+    xs = [s["c"][0] - s["r"] if s["t"] != "line" else s["a"][0] for s in loop] + [
+        s["c"][0] + s["r"] if s["t"] != "line" else s["b"][0] for s in loop]
+    ys = [s["c"][1] - s["r"] if s["t"] != "line" else s["a"][1] for s in loop] + [
+        s["c"][1] + s["r"] if s["t"] != "line" else s["b"][1] for s in loop]
+    return not (max(xs) < p["x"] or min(xs) > p["x"] + p["w"] or max(ys) < p["y"] or min(ys) > p["y"] + p["h"])

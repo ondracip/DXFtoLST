@@ -1,7 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import DxfConverter from "./components/DxfConverter";
 import DxfCheck from "./components/DxfCheck";
 import PathPreview from "./components/PathPreview";
+import DxfGenerator from "./components/DxfGenerator";
+import DrawingPreview from "./components/DrawingPreview";
+import PdfImport, { pdfDrawing } from "./components/PdfImport";
+import type { PdfState } from "./components/PdfImport";
+import { build, initialDrafts } from "./dxfgen";
+import type { ShapeKind } from "./dxfgen";
 import { pingHealth } from "./api";
 import type { CheckResult, ConvertResponse } from "./types";
 
@@ -9,6 +15,24 @@ export default function App() {
   const [result, setResult] = useState<ConvertResponse | null>(null);
   const previewRef = useRef<HTMLDivElement | null>(null);
   const [check, setCheck] = useState<CheckResult | null>(null);
+
+  // generátor DXF: stav je tady, aby přepnutí záložky rozpracovaný výkres nesmazalo
+  const [tab, setTab] = useState<"convert" | "draw">("convert");
+  const [shape, setShape] = useState<ShapeKind>("rect");
+  const [drafts, setDrafts] = useState(initialDrafts);
+  const [drawName, setDrawName] = useState("");
+  const [selected, setSelected] = useState<number | null>(null);
+  const [incoming, setIncoming] = useState<File | null>(null);
+  const drawing = useMemo(() => build(shape, drafts[shape]), [shape, drafts]);
+  const [source, setSource] = useState<"form" | "pdf">("form");
+  const [pdf, setPdf] = useState<PdfState | null>(null);
+  const [pdfName, setPdfName] = useState("");
+  const fromPdf = useMemo(() => pdfDrawing(pdf), [pdf]);
+  const use = (f: File) => {
+    setIncoming(f);
+    setTab("convert");
+    window.scrollTo({ top: 0 });
+  };
 
   // Bezplatný Render uspává server: hned po otevření ho probudit; trvá-li odpověď déle, ukázat proč se čeká.
   const [waking, setWaking] = useState(false);
@@ -49,12 +73,65 @@ export default function App() {
         </p>
       )}
 
-      <main className="grid flex-1 grid-cols-1 gap-6 lg:grid-cols-[400px_1fr]">
-        <div className="panel self-start">
-          <DxfConverter onResult={setResult} onCheck={setCheck} />
-        </div>
+      <nav className="segmented self-start" aria-label="Režim aplikace">
+        <button type="button" aria-pressed={tab === "convert"} onClick={() => setTab("convert")}>Generování LST</button>
+        <button type="button" aria-pressed={tab === "draw"} onClick={() => setTab("draw")}>Generování DXF</button>
+      </nav>
 
-        <div ref={previewRef} className="panel min-h-[420px] scroll-mt-2">
+      <main className="grid flex-1 grid-cols-1 gap-6 lg:grid-cols-[400px_1fr]">
+        {/* převod zůstává připojený i při kreslení, aby se neztratily nahrané výkresy a nastavení */}
+        <div className={`panel self-start ${tab === "convert" ? "" : "hidden"}`}>
+          <DxfConverter onResult={setResult} onCheck={setCheck} incoming={incoming} />
+        </div>
+        {tab === "draw" && (
+          <>
+            {/* na mobilu je náhled nahoře a drží se při posouvání, aby byla změna rozměru hned vidět */}
+            <div className="panel sticky top-0 z-10 !bg-slate-950 lg:order-last lg:top-4 lg:self-start">
+              {source === "form" ? (
+                <DrawingPreview drawing={drawing} selected={selected} onSelect={setSelected} />
+              ) : fromPdf ? (
+                <DrawingPreview drawing={fromPdf} selected={null} onSelect={() => undefined} />
+              ) : (
+                <div className="flex min-h-[170px] items-center justify-center rounded-xl border border-dashed border-slate-600
+                                p-4 text-center text-sm text-slate-400">
+                  Po nahrání PDF se zde zobrazí vybraný díl.
+                </div>
+              )}
+            </div>
+            <div className="panel flex min-w-0 flex-col gap-4 self-start">
+              <div className="segmented self-start" role="group" aria-label="Z čeho vytvořit DXF">
+                <button type="button" aria-pressed={source === "form"} onClick={() => setSource("form")}>Popis a rozměry</button>
+                <button type="button" aria-pressed={source === "pdf"} onClick={() => setSource("pdf")}>Výkres PDF</button>
+              </div>
+              {source === "pdf" ? (
+                <PdfImport state={pdf} drawing={fromPdf} name={pdfName} onState={setPdf} onName={setPdfName} onUse={use} />
+              ) : (
+              <DxfGenerator
+                kind={shape}
+                draft={drafts[shape]}
+                drawing={drawing}
+                name={drawName}
+                selected={selected}
+                onKind={(k) => {
+                  setShape(k);
+                  setSelected(null);
+                }}
+                onDraft={(d) => setDrafts((all) => ({ ...all, [shape]: d }))}
+                onName={setDrawName}
+                onSelect={setSelected}
+                onParsed={(k, d) => {
+                  setShape(k);
+                  setDrafts((all) => ({ ...all, [k]: d }));
+                  setSelected(null);
+                }}
+                onUse={use}
+              />
+              )}
+            </div>
+          </>
+        )}
+
+        <div ref={previewRef} className={`panel min-h-[420px] scroll-mt-2 ${tab === "convert" ? "" : "hidden"}`}>
           {result ? (
             <PathPreview preview={result.preview} />
           ) : check ? (

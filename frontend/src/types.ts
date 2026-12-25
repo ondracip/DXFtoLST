@@ -1,3 +1,5 @@
+import type { Loop } from "./dxfgen";
+
 /** Tvary odpovídají odpovědi POST /api/convert (backend/app/main.py, pipeline.py). */
 
 export type Pt = [number, number];
@@ -110,4 +112,22 @@ export interface CheckResult {
   bbox: [number, number, number, number] | null;
   oversize: boolean;
   sheet: { x: number; y: number; margin: number };
+}
+
+/** Jeden díl nalezený v PDF; souřadnice v mm na papíře (backend/app/pdf_reader.py). */
+export interface PdfPart {
+  outer: Loop;
+  inner: Loop[];
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  page: number;
+  table: boolean;                 // vypadá jako rohové razítko
+}
+
+export interface PdfResult {
+  parts: PdfPart[];               // nejpravděpodobnější díl první
+  scale: number | null;           // měřítko z razítka (5 = 1:5), null = nenalezeno
+  pages: number;
 }

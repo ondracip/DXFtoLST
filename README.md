@@ -27,6 +27,8 @@ dxf2lst/
 └── frontend/              React + Vite + TypeScript + TailwindCSS
     └── src/components/
         ├── DxfConverter.tsx   nahrání (drag & drop), parametry, chyby, varování, stažení LST
+        ├── DxfGenerator.tsx   záložka „Generování DXF“: tvar, rozměry, otvory, stažení DXF (výpočty v src/dxfgen.ts)
+        ├── DrawingPreview.tsx náhled kresleného dílu s kótami
         └── PathPreview.tsx    SVG náhled: pořadí pálení, přejezdy, zoom, posun, přehrávání
 ```
 
@@ -84,6 +86,16 @@ cd backend && pip install -r requirements-dev.txt && pytest
   Časový limit celé optimalizace `PlanConfig.opt_time_s` (3 s).
 - **Mobil / PWA**: manifest + service worker + ikony; na telefonu „Přidat na plochu“ (Chrome: Instalovat aplikaci,
   Safari: Sdílet → Přidat na plochu). Funguje jen přes HTTPS (např. Render). Převod vždy potřebuje server.
+
+## Generátor DXF
+
+Záložka „Generování DXF“: základní tvar + otvory → DXF R12 (úsečky, oblouky, kružnice, vrstva 0, mm).
+Počítá se celé v prohlížeči (`frontend/src/dxfgen.ts`), server není potřeba. Otvor mimo díl nebo překryv otvorů stažení
+zablokuje, méně než 2 mm materiálu mezi konturami jen upozorní. Testy: `backend/tests/test_generator.py` (Node 22.18+).
+
+- **Popis textem** (`frontend/src/textparse.ts`): pevná pravidla pro češtinu, bez AI; co nepoznají, vypíší.
+- **Výkres PDF** (`POST /api/pdf`, `backend/app/pdf_reader.py`): čáry přímo z vektorového PDF, uživatel vybere díl a potvrdí
+  šířku (měřítko). Skeny a obrázky aplikace nečte.
 
 ## Kde jsou „hardcodované“ hodnoty
 
