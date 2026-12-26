@@ -28,6 +28,7 @@ dxf2lst/
     └── src/components/
         ├── DxfConverter.tsx   nahrání (drag & drop), parametry, chyby, varování, stažení LST
         ├── DxfGenerator.tsx   záložka „Generování DXF“: tvar, rozměry, otvory, stažení DXF (výpočty v src/dxfgen.ts)
+        ├── PdfImport.tsx, PdfPreview.tsx, RasterImport.tsx, RasterPreview.tsx, FinishFields.tsx  výkres z PDF a z obrázku
         ├── DrawingPreview.tsx náhled kresleného dílu s kótami
         └── PathPreview.tsx    SVG náhled: pořadí pálení, přejezdy, zoom, posun, přehrávání
 ```
@@ -94,9 +95,27 @@ Počítá se celé v prohlížeči (`frontend/src/dxfgen.ts`), server není pot�
 zablokuje, méně než 2 mm materiálu mezi konturami jen upozorní. Testy: `backend/tests/test_generator.py` (Node 22.18+).
 
 - **Popis textem** (`frontend/src/textparse.ts`): pevná pravidla pro češtinu, bez AI; co nepoznají, vypíší.
+- **Gravírování z PDF** (`frontend/src/pdfmarks.ts`, `PdfPreview.tsx`): v DXF je řez ve vrstvě `0`, gravírování ve vrstvě
+  `YELLOW` (barva 2). Předem se označí žluté čáry, výkres s legendou GRAVÍROVAT (pálí se jen obrys) a skupiny úzkých
+  obdélníků (polohy přivařených dílů). Zbytek se přepíná kliknutím v náhledu. Lze přidat číslo výkresu a materiál a díl zrcadlit.
+  Převod na LST vrstvy `YELLOW` a `*GRAV*` nepálí a upozorní na ně, gravírovat zatím neumí.
+- **Popisy vytištěné jako čáry** (`backend/app/vector_text.py`): číslice technického písma a vyšrafované šipky se poznají podle
+  tvaru, takže se měřítko vezme z kót i u PDF bez textu. Díl s nadpisem Rozvin nebo Abwicklung se vybere jako první.
 - **Výkres PDF** (`POST /api/pdf`, `backend/app/pdf_reader.py`): čáry přímo z vektorového PDF, i pro více výkresů
   najednou. Měřítko se bere z kót (vyplněné šipky + číslo), jinak z razítka; uživatel vybere díl a šířku potvrdí. Popisek
-  typu „20mm, S235JR, 6x“ se přenese do převodu jako tloušťka a počet kusů. Skeny, obrázky a ohýbané díly aplikace nečte.
+  typu „20mm, S235JR, 6x“ se přenese do převodu jako tloušťka a počet kusů. Ohýbané díly aplikace nerozvine.
+- **Výkres TIF, JPG, PNG** (`frontend/src/trace.ts`, vlákno `trace.worker.ts`, úpravy `raster.ts`): celé v prohlížeči, bez
+  serveru a bez AI. Tenké čáry kót se odfiltrují podle tloušťky, z ploch mezi čarami vznikne díl a otvory a ty se proloží
+  úsečkami, oblouky a kružnicemi. Čísla kót aplikace nečte: šířku dílu zadá uživatel, přesnost je asi 1 až 2 body obrázku a
+  otvory, hrany i zaoblení jdou v náhledu přepsat. Přerušené pohledy a fotky z úhlu nejdou. TIF rozbaluje knihovna `utif2`.
+  Test: `backend/tests/test_trace.py`.
+- **Naskenované PDF** (`POST /api/pdf-image`, `backend/app/pdf_scan.py`): `/api/pdf` u skenu odpoví 415, frontend si řekne
+  o první stranu jako obrázek (knihovna `pypdfium2`) a dál ji čte stejně jako TIF.
+- **Závity a zahloubení v obrázku** (`frontend/src/circles.ts`): kruh se třemi čtvrtinami většího kruhu je závit a do DXF
+  nejde, dva celé soustředné kruhy jsou zahloubení a pálí se menší z nich. U tlustých plechů, kde se díra vrtá celá, ji
+  uživatel odebere. Závit jde naopak zapnout jako díra.
+- **Úpravy pro výrobu** (`FinishFields.tsx`, `growLoop` a `mirrorLoop` v `dxfgen.ts`): zrcadlení, přídavek na obrys na každé
+  straně a gravírovaný popis, stejně pro PDF i obrázek.
 
 ## Kde jsou „hardcodované“ hodnoty
 

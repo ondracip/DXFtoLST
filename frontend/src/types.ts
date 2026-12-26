@@ -118,6 +118,10 @@ export interface CheckResult {
 export interface PdfPart {
   outer: Loop;
   inner: Loop[];
+  engraved: number[];             // které kontury z inner se podle výkresu gravírují místo pálení
+  marks: { lines: Loop[]; on: boolean }[]; // čáry a nápisy uvnitř dílu (skupina = jedna značka), on = gravírovat
+  engrave_from: "legend" | "colour" | "shape" | null; // podle čeho se gravírování poznalo
+  unfold: boolean;                // je u něj nadpis Rozvin / Abwicklung
   x: number;
   y: number;
   w: number;
@@ -125,7 +129,7 @@ export interface PdfPart {
   page: number;
   table: boolean;                 // vypadá jako rohové razítko
   scale: number | null;           // měřítko (5 = 1:5), null = nenalezeno
-  scale_from: "dims" | "text" | null; // z kót, nebo jen z textu razítka
+  scale_from: "dims" | "size" | "text" | null; // z kót, z popisu „400 x 150 mm“, nebo jen z razítka
   checked: [number, number];      // kolik přečtených kót odpovídá kresbě
   label: { thickness?: number | null; quantity?: number | null; material?: string | null }; // popisek „20mm, S235JR, 6x“
 }

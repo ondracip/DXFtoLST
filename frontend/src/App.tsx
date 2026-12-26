@@ -4,8 +4,13 @@ import DxfCheck from "./components/DxfCheck";
 import PathPreview from "./components/PathPreview";
 import DxfGenerator from "./components/DxfGenerator";
 import DrawingPreview from "./components/DrawingPreview";
-import PdfImport, { pdfDrawing } from "./components/PdfImport";
-import type { PdfState } from "./components/PdfImport";
+import PdfImport from "./components/PdfImport";
+import PdfPreview from "./components/PdfPreview";
+import { pdfDrawing } from "./pdfmarks";
+import type { PdfState } from "./pdfmarks";
+import RasterImport from "./components/RasterImport";
+import RasterPreview from "./components/RasterPreview";
+import { useRaster } from "./useRaster";
 import { build, initialDrafts } from "./dxfgen";
 import type { ShapeKind } from "./dxfgen";
 import { pingHealth } from "./api";
@@ -27,6 +32,8 @@ export default function App() {
   const [source, setSource] = useState<"form" | "pdf">("form");
   const [pdfs, setPdfs] = useState<PdfState[]>([]);
   const [pdfActive, setPdfActive] = useState(0);
+  const raster = useRaster();
+  const [asImage, setAsImage] = useState(false);   // naposledy vybraný výkres je obrázek, ne PDF
   const fromPdfs = useMemo(() => pdfs.map(pdfDrawing), [pdfs]);
   const fromPdf = fromPdfs[pdfActive] ?? null;
   const use = (items: Incoming[]) => {
@@ -90,22 +97,40 @@ export default function App() {
             <div className="panel sticky top-0 z-10 !bg-slate-950 lg:order-last lg:top-4 lg:self-start">
               {source === "form" ? (
                 <DrawingPreview drawing={drawing} selected={selected} onSelect={setSelected} />
+              ) : asImage ? (
+                <RasterPreview r={raster} />
               ) : fromPdf ? (
-                <DrawingPreview drawing={fromPdf} selected={null} onSelect={() => undefined} />
+                <PdfPreview key={pdfs[pdfActive].file} state={pdfs[pdfActive]} drawing={fromPdf}
+                            onChange={(s) => setPdfs((prev) => prev.map((p, i) => (i === pdfActive ? s : p)))} />
               ) : (
                 <div className="flex min-h-[170px] items-center justify-center rounded-xl border border-dashed border-slate-600
                                 p-4 text-center text-sm text-slate-400">
-                  Po nahrání PDF se zde zobrazí vybraný díl.
+                  Po nahrání výkresu se zde zobrazí vybraný díl.
                 </div>
               )}
             </div>
             <div className="panel flex min-w-0 flex-col gap-4 self-start">
               <div className="segmented self-start" role="group" aria-label="Z čeho vytvořit DXF">
                 <button type="button" aria-pressed={source === "form"} onClick={() => setSource("form")}>Popis a rozměry</button>
-                <button type="button" aria-pressed={source === "pdf"} onClick={() => setSource("pdf")}>Výkres PDF</button>
+                <button type="button" aria-pressed={source === "pdf"} onClick={() => setSource("pdf")}>Výkres PDF, TIF, JPG</button>
               </div>
               {source === "pdf" ? (
-                <PdfImport items={pdfs} drawings={fromPdfs} active={pdfActive} onItems={setPdfs} onActive={setPdfActive} onUse={use} />
+                <>
+                  <PdfImport items={pdfs} hidden={asImage} drawings={fromPdfs} active={pdfActive} onUse={use}
+                             onItems={(f) => { setPdfs(() => f(pdfs)); setAsImage(false); }} onActive={setPdfActive}
+                             onImage={(f) => { setAsImage(true); raster.open(f); }} />
+                  {asImage && pdfs.length > 0 && (
+                    <button type="button" className="self-start text-xs text-sky-300 hover:underline" onClick={() => setAsImage(false)}>
+                      Zpět na výkresy PDF ({pdfs.length})
+                    </button>
+                  )}
+                  {!asImage && raster.file && (
+                    <button type="button" className="self-start text-xs text-sky-300 hover:underline" onClick={() => setAsImage(true)}>
+                      Zpět na obrázek {raster.file}
+                    </button>
+                  )}
+                  {asImage && <RasterImport r={raster} onUse={(file) => use([{ file }])} />}
+                </>
               ) : (
               <DxfGenerator
                 kind={shape}

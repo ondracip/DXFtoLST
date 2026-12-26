@@ -3,7 +3,7 @@ import type { Drawing, GSeg, Loop, P } from "../dxfgen";
 const end = (s: Extract<GSeg, { t: "arc" }>, a: number): P => [s.c[0] + s.r * Math.cos(a), s.c[1] + s.r * Math.sin(a)];
 
 /** Kontura jako SVG cesta; Y je otočené, aby šlo psát texty bez zrcadlení. */
-export function toPath(loop: Loop): string {
+export function toPath(loop: Loop, close = true): string {
   let d = "";
   loop.forEach((s, i) => {
     if (s.t === "circle") {
@@ -19,7 +19,7 @@ export function toPath(loop: Loop): string {
       d += `A${s.r} ${s.r} 0 ${Math.abs(s.sweep) > Math.PI ? 1 : 0} ${s.sweep > 0 ? 0 : 1} ${b[0]} ${-b[1]}`;
     }
   });
-  return `${d}Z`;
+  return close ? `${d}Z` : d;
 }
 
 function anchor(loop: Loop): P {

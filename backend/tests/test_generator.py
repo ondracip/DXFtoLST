@@ -178,3 +178,22 @@ def test_text_reports_what_it_does_not_know() -> None:
     r = parse("Obdélník 300x200, 2 díry Ø14, závit M8")
     assert any("m8" in u for u in r["unused"]) and any("2 děr" in n for n in r["notes"])
     assert parse("obdélník")["errors"]                       # chybějící rozměry se nevymýšlejí
+
+
+def test_allowance_and_mirror() -> None:
+    script = """
+const g = await import(process.argv[1]);
+const L = (a, b) => ({t: "line", a, b});
+const loop = [L([0, 0], [100, 0]), L([100, 0], [100, 40]), L([100, 40], [60, 40]), L([60, 40], [60, 70]), L([60, 70], [0, 70]), L([0, 70], [0, 0])];
+const box = (l) => { const b = g.exactBounds(l); return [b.w, b.h]; };
+const at = (l) => l.map((s) => s.a.map((v) => Math.round(v * 1000) / 1000));
+console.log(JSON.stringify({grown: box(g.growLoop(loop, 2)), pts: at(g.growLoop(loop, 2)), mirrored: at(g.mirrorLoop(loop, 50)),
+  bad: g.allowance({extra: "-1"}).error, ok: g.allowance({extra: "2,5"}).d}));
+"""
+    r = subprocess.run(["node", "--input-type=module", "-e", script, GEN.as_uri()], capture_output=True, text=True, encoding="utf-8")
+    assert r.returncode == 0, r.stderr
+    d = json.loads(r.stdout)
+    assert d["grown"] == [pytest.approx(104), pytest.approx(74)]
+    assert [62, 42] in d["pts"]                                   # vnitřní roh se posune také ven
+    assert sorted(d["mirrored"]) == [[0, 0], [0, 40], [40, 40], [40, 70], [100, 0], [100, 70]]
+    assert d["bad"] and d["ok"] == 2.5

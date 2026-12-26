@@ -75,6 +75,16 @@ export async function readPdf(file: File): Promise<PdfResult> {
   return (await res.json()) as PdfResult;
 }
 
+/** První strana naskenovaného PDF jako obrázek PNG. */
+export async function pdfScan(file: File): Promise<{ file: File; pages: number }> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(`${API_BASE}/api/pdf-image`, { method: "POST", body: form });
+  if (!res.ok) throw new ApiError(res.status, await errorMessage(res));
+  const png = await res.blob();
+  return { file: new File([png], file.name.replace(/\.pdf$/i, "") + ".png", { type: "image/png" }), pages: Number(res.headers.get("X-Pages")) || 1 };
+}
+
 /** Base64 -> bajty (LST je v cp1250, proto se nesmí převádět přes text). */
 export function lstBlob(base64: string): Blob {
   const bin = atob(base64);

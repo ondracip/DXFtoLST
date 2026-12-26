@@ -25,6 +25,14 @@ TWO_PI = 2.0 * math.pi
 # $INSUNITS -> násobek pro převod na mm
 _UNIT_TO_MM = {0: 1.0, 1: 25.4, 2: 304.8, 4: 1.0, 5: 10.0, 6: 1000.0}
 _IGNORED_LAYERS = {"DEFPOINTS"}
+
+
+def is_engraving(layer: str) -> bool:
+    """Vrstva s gravírováním: YELLOW (tak je značí dodané výkresy) nebo název s GRAV (GRAVIROVAT, ENGRAVING)."""
+    name = layer.upper()
+    return name == "YELLOW" or "GRAV" in name
+
+
 _MAX_BLOCK_DEPTH = 4
 
 
@@ -38,6 +46,7 @@ class DxfData:
     warnings: List[str] = field(default_factory=list)
     skipped: CounterT[str] = field(default_factory=Counter)
     unit_scale: float = 1.0
+    engraved: int = 0           # prvky ve vrstvě s gravírováním, do řezu nepatří
 
 
 def _flipped(e: Any) -> bool:
@@ -55,6 +64,9 @@ def _arc_seg(cx: float, cy: float, r: float, a0: float, sweep: float, flip: bool
 def _convert(e: Any, out: List[Seg], data: DxfData, depth: int = 0) -> None:
     kind = e.dxftype()
     if e.dxf.hasattr("layer") and e.dxf.layer.upper() in _IGNORED_LAYERS:
+        return
+    if e.dxf.hasattr("layer") and is_engraving(e.dxf.layer):
+        data.engraved += 1
         return
 
     if kind == "LINE":
@@ -139,6 +151,9 @@ def read_dxf(content: bytes) -> DxfData:
         raw = [_scale(s, f) for s in raw]
     data.segs = raw
 
+    if data.engraved:
+        data.warnings.append(f"Gravírování z výkresu (vrstva YELLOW nebo GRAV…, počet prvků: {data.engraved}) v LST není: nepálí se "
+                             "a gravírovat ho aplikace zatím neumí.")
     if data.skipped:
         txt = ", ".join(f"{k}×{v}" for k, v in sorted(data.skipped.items()))
         data.warnings.append(f"Přeskočené entity (nejsou geometrií řezu): {txt}.")

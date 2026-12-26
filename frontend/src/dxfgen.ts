@@ -228,7 +228,7 @@ function bounds(pts: P[]): Box {
 }
 
 /** Přesný ohraničující rámeček (krajní body oblouků, ne jen lomená čára). */
-function exactBounds(loop: Loop): Box {
+export function exactBounds(loop: Loop): Box {
   const pts = outline(loop);
   for (const s of loop) {
     if (s.t === "line") { pts.push(s.b); continue; }
@@ -406,7 +406,12 @@ export interface Drawing {
   cut: number;                                // délka řezu [mm]
   area: number;                               // čistá plocha [mm²]
   name: string;                               // automatický název výkresu
+  marks?: Loop[];                             // gravírované čáry (vrstva YELLOW), nemusí být uzavřené
+  texts?: Label[];                            // gravírované popisy
 }
+
+/** Řádek popisu, který se gravíruje; x, y = levý dolní roh písma. */
+export interface Label { s: string; x: number; y: number; h: number }
 
 const segLen = (s: GSeg): number => (s.t === "line" ? len(sub(s.b, s.a)) : s.t === "circle" ? TAU * s.r : s.r * Math.abs(s.sweep));
 
@@ -511,6 +516,124 @@ export function build(kind: ShapeKind, draft: Draft): Drawing {
   return d;
 }
 
+/** Zrcadlení kontury kolem svislé přímky x = `x0`. */
+export function mirrorLoop(loop: Loop, x0: number): Loop {
+  const at = (q: P): P => [2 * x0 - q[0], q[1]];
+  return loop.map((g): GSeg =>
+    g.t === "line" ? { ...g, a: at(g.a), b: at(g.b) }
+      : g.t === "arc" ? { ...g, c: at(g.c), a0: Math.PI - g.a0, sweep: -g.sweep } : { ...g, c: at(g.c) });
+}
+
+const segEnds = (g: GSeg): [P, P] => {
+  if (g.t === "line") return [g.a, g.b];
+  const at = (a: number): P => [g.c[0] + g.r * Math.cos(a), g.c[1] + g.r * Math.sin(a)];
+  return g.t === "arc" ? [at(g.a0), at(g.a0 + g.sweep)] : [at(0), at(0)];
+};
+
+/** Průsečíky dvou úseků prodloužených na celé přímky a kružnice. */
+function crossings(a: GSeg, b: GSeg): P[] {
+  if (a.t === "circle" || b.t === "circle") return [];
+  if (a.t === "line" && b.t === "line") {
+    const u = [a.b[0] - a.a[0], a.b[1] - a.a[1]], v = [b.b[0] - b.a[0], b.b[1] - b.a[1]];
+    const D = u[0] * v[1] - u[1] * v[0];
+    if (Math.abs(D) < 1e-9 * Math.hypot(...u) * Math.hypot(...v)) return [];
+    const t = ((b.a[0] - a.a[0]) * v[1] - (b.a[1] - a.a[1]) * v[0]) / D;
+    return [[a.a[0] + u[0] * t, a.a[1] + u[1] * t]];
+  }
+  if (a.t === "arc" && b.t === "line") return crossings(b, a);
+  // přímka × kružnice, u dvou kružnic jejich společná tětiva
+  let o: P, d: P, c: P, r: number;
+  if (a.t === "line" && b.t === "arc") {
+    const L = Math.hypot(a.b[0] - a.a[0], a.b[1] - a.a[1]);
+    [o, d, c, r] = [a.a, [(a.b[0] - a.a[0]) / L, (a.b[1] - a.a[1]) / L], b.c, b.r];
+  } else if (a.t === "arc" && b.t === "arc") {
+    const L = Math.hypot(b.c[0] - a.c[0], b.c[1] - a.c[1]);
+    if (L < 1e-9) return [];
+    const u: P = [(b.c[0] - a.c[0]) / L, (b.c[1] - a.c[1]) / L], m = (L * L + a.r * a.r - b.r * b.r) / (2 * L);
+    [o, d, c, r] = [[a.c[0] + u[0] * m, a.c[1] + u[1] * m], [-u[1], u[0]], a.c, a.r];
+  } else return [];
+  const t0 = (c[0] - o[0]) * d[0] + (c[1] - o[1]) * d[1];
+  const f: P = [o[0] + d[0] * t0, o[1] + d[1] * t0], h2 = r * r - (f[0] - c[0]) ** 2 - (f[1] - c[1]) ** 2;
+  if (h2 < 0) return h2 > -1e-6 * r * r ? [f] : [];
+  const h = Math.sqrt(h2);
+  return [[f[0] + d[0] * h, f[1] + d[1] * h], [f[0] - d[0] * h, f[1] - d[1] * h]];
+}
+
+/** Obrys zvětšený na všech stranách o `d` (přídavek na obrobení); záporné `d` zmenšuje. Ostré rohy zůstanou ostré. */
+export function growLoop(loop: Loop, d: number): Loop {
+  if (!d || loop.length === 0) return loop;
+  if (loop[0].t === "circle") return [{ ...loop[0], r: loop[0].r + d }];
+  const pts = outline(loop);
+  let twice = 0;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) twice += pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1];
+  const ccw = twice > 0 ? 1 : -1;
+  // vnější strana je při obíhání proti směru hodin vpravo
+  const moved = loop.flatMap((g): { g: GSeg; from: P; to: P }[] => {
+    const [from, to] = segEnds(g);
+    if (g.t === "line") {
+      const L = Math.hypot(g.b[0] - g.a[0], g.b[1] - g.a[1]);
+      if (L < 1e-6) return [];
+      const n: P = [((g.b[1] - g.a[1]) / L) * d * ccw, (-(g.b[0] - g.a[0]) / L) * d * ccw];
+      return [{ g: { t: "line", a: [g.a[0] + n[0], g.a[1] + n[1]], b: [g.b[0] + n[0], g.b[1] + n[1]] }, from, to }];
+    }
+    if (g.t !== "arc") return [];
+    const r = g.r + (Math.sign(g.sweep) === ccw ? d : -d);
+    return r > 1e-3 ? [{ g: { ...g, r }, from, to }] : [];   // vnitřní zaoblení menší než přídavek zmizí
+  });
+  const n = moved.length;
+  if (n < 2) return loop;
+  // společný bod sousedů: průsečík nejblíž původnímu rohu, bez něj krátká spojka
+  const joint = moved.map((s, i): [P, P] => {
+    const t = moved[(i + 1) % n], a = segEnds(s.g)[1], b = segEnds(t.g)[0];
+    if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6) return [a, a];
+    const best = crossings(s.g, t.g).map((q) => ({ q, e: Math.hypot(q[0] - s.to[0], q[1] - s.to[1]) })).sort((p, q) => p.e - q.e)[0];
+    return best && best.e < Math.abs(d) * 6 + Math.hypot(s.to[0] - t.from[0], s.to[1] - t.from[1]) ? [best.q, best.q] : [a, b];
+  });
+  return moved.flatMap(({ g }, i): GSeg[] => {
+    const a = joint[(i + n - 1) % n][1], [b, next] = joint[i];
+    const link: GSeg[] = Math.hypot(b[0] - next[0], b[1] - next[1]) > 1e-6 ? [{ t: "line", a: b, b: next }] : [];
+    if (g.t !== "arc") return [{ t: "line", a, b }, ...link];
+    const a0 = Math.atan2(a[1] - g.c[1], a[0] - g.c[0]), T = 2 * Math.PI;
+    let sweep = Math.atan2(b[1] - g.c[1], b[0] - g.c[0]) - a0;
+    while (sweep - g.sweep > Math.PI) sweep -= T;
+    while (sweep - g.sweep < -Math.PI) sweep += T;
+    return [{ ...g, a0, sweep }, ...link];
+  });
+}
+
+/** Úpravy dílu načteného z výkresu, stejné pro PDF i obrázek. Texty tak, jak jsou napsané v polích. */
+export interface Finish {
+  mirror: boolean;     // zrcadlený kus (pravé a levé provedení z jednoho výkresu)
+  extra: string;       // přídavek na obrys na každé straně [mm]
+  note: boolean;       // vygravírovat číslo výkresu a materiál
+  material: string;
+  noteHeight: string;  // výška písma [mm]
+}
+export const NO_FINISH: Finish = { mirror: false, extra: "", note: false, material: "", noteHeight: "14" };
+
+const typed = (s: string) => (s.trim() ? parseFloat(s.trim().replace(",", ".")) : 0);
+
+/** Přídavek na obrys; nesmyslná hodnota se ohlásí ve výkresu a nepoužije. */
+export function allowance(f: Pick<Finish, "extra">): { d: number; error?: string } {
+  const d = typed(f.extra);
+  return d >= 0 && d <= 100 ? { d } : { d: 0, error: "Přídavek na obrys musí být 0 až 100 mm." };
+}
+
+/** Doplní do výkresu gravírovaný popis: na dané místo, jinak kam se vejde. */
+export function addNote(d: Drawing, lines: string[], height: string, at: P | null = null): Drawing {
+  if (!lines.length) return d;
+  const h = typed(height);
+  if (!(h >= 2 && h <= 200)) { d.errors.push("Výška písma popisu musí být 2 až 200 mm."); return d; }
+  const spot = at ? { at, h } : findLabelSpot(d, lines, h);
+  if (!spot) { d.warnings.push("Popis se do dílu nevejde, v DXF nebude. Zmenšete písmo."); return d; }
+  d.texts = placeLabel(lines, spot.h, spot.at);
+  if (spot.h < h) d.warnings.push(`Popis se vešel jen s písmem ${String(Math.round(spot.h * 100) / 100).replace(".", ",")} mm.`);
+  return d;
+}
+
+/** Číslo výkresu a materiál jako řádky popisu. */
+export const noteText = (f: Finish, name: string) => (f.note ? [name.trim(), f.material.trim()].filter(Boolean) : []);
+
 /** Kontura zvětšená `k`× a posunutá tak, aby bod `o` (mm na papíře) byl v počátku. */
 function placed(loop: Loop, o: P, k: number): Loop {
   const at = (p: P): P => [(p[0] - o[0]) * k, (p[1] - o[1]) * k];
@@ -518,8 +641,8 @@ function placed(loop: Loop, o: P, k: number): Loop {
     s.t === "line" ? { ...s, a: at(s.a), b: at(s.b) } : { ...s, c: at(s.c), r: s.r * k });
 }
 
-/** Výkres z hotových kontur (díl vybraný z PDF), levý dolní roh v počátku. */
-export function fromLoops(outer: Loop, inner: Loop[], k: number, name: string): Drawing {
+/** Výkres z hotových kontur (díl vybraný z PDF), levý dolní roh v počátku. `marks` = čáry ke gravírování. */
+export function fromLoops(outer: Loop, inner: Loop[], k: number, name: string, marks: Loop[] = []): Drawing {
   const b = exactBounds(outer);
   const o: P = [b.x, b.y];
   const out = placed(outer, o, k);
@@ -532,12 +655,99 @@ export function fromLoops(outer: Loop, inner: Loop[], k: number, name: string): 
     cut: [out, ...loops].reduce((s, l) => s + l.reduce((q, g) => q + segLen(g), 0), 0),
     area: Math.max(0, polyArea(outline(out)) - loops.reduce((s, l) => s + polyArea(outline(l)), 0)),
     name,
+    marks: marks.map((l) => placed(l, o, k)),
   };
+}
+
+const WIDTH = 0.8;          // šířka znaku a mezery v násobku výšky písma (rezerva pro různá písma v CADu)
+const LEADING = 1.7;        // rozteč řádků
+
+export const labelBox = (lines: string[], h: number) =>
+  ({ w: Math.max(...lines.map((l) => l.length)) * WIDTH * h, h: h * (1 + LEADING * (lines.length - 1)) });
+
+/** Řádky popisu od levého dolního rohu bloku `at`. */
+export const placeLabel = (lines: string[], h: number, at: P): Label[] =>
+  lines.map((s, i) => ({ s, x: at[0], y: at[1] + (lines.length - 1 - i) * LEADING * h, h }));
+
+/** Místo pro popis: uvnitř obrysu, mimo otvory a jiné gravírování. Když se nevejde, zkusí menší písmo; null = nevejde se. */
+export function findLabelSpot(d: Drawing, lines: string[], height: number): { at: P; h: number } | null {
+  if (!d.outer || !d.box || lines.length === 0) return null;
+  const ring = outline(d.outer);
+  const edges: [P, P][] = [];
+  for (const l of [d.outer, ...d.inner.map((x) => x.loop)]) {
+    const p = outline(l);
+    p.forEach((a, i) => edges.push([a, p[(i + 1) % p.length]]));
+  }
+  for (const l of d.marks ?? [])
+    for (const s of l) {
+      const p = s.t === "line" ? [s.a, s.b] : [...outline([s]), end(s)];
+      for (let i = 1; i < p.length; i++) edges.push([p[i - 1], p[i]]);
+    }
+  const solid = d.inner.map((x) => outline(x.loop));
+  for (const h of [height, height * 0.7, height * 0.5].filter((v, i) => i === 0 || v >= 3)) {
+    const b = labelBox(lines, h);
+    const gap = Math.max(3, h * 0.4);
+    let best: { at: P; score: number } | null = null;
+    const n = 36;
+    for (let i = 0; i <= n; i++)
+      for (let j = 0; j <= n; j++) {
+        const x = d.box.x + gap + ((d.box.w - b.w - 2 * gap) * i) / n;
+        const y = d.box.y + gap + ((d.box.h - b.h - 2 * gap) * j) / n;
+        if (d.box.w < b.w + 2 * gap || d.box.h < b.h + 2 * gap) continue;
+        const c: P = [x + b.w / 2, y + b.h / 2];
+        if (!within(c, ring) || solid.some((s) => within(c, s))) continue;
+        const r = clearance(edges, x, y, x + b.w, y + b.h, h * 2);
+        if (r < gap) continue;
+        const score = Math.min(r, h * 2) - 0.02 * (i + j);          // dost místa kolem, jinak co nejblíž levému dolnímu rohu
+        if (!best || score > best.score) best = { at: [x, y], score };
+      }
+    if (best) return { at: best.at, h };
+  }
+  return null;
+}
+
+const end = (s: Exclude<GSeg, { t: "line" }>): P => {
+  const a = s.t === "arc" ? s.a0 + s.sweep : 0;
+  return [s.c[0] + s.r * Math.cos(a), s.c[1] + s.r * Math.sin(a)];
+};
+
+function within(p: P, ring: P[]): boolean {
+  let c = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [a, b] = [ring[i], ring[j]];
+    if (a[1] > p[1] !== b[1] > p[1] && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]) c = !c;
+  }
+  return c;
+}
+
+/** Vzdálenost obdélníku od nejbližší čáry, nejvýš `cap`; 0 = čára jím prochází. */
+function clearance(edges: [P, P][], x0: number, y0: number, x1: number, y1: number, cap: number): number {
+  let best = cap;
+  for (const [a, b] of edges) {
+    if (Math.min(a[0], b[0]) > x1 + best || Math.max(a[0], b[0]) < x0 - best ||
+        Math.min(a[1], b[1]) > y1 + best || Math.max(a[1], b[1]) < y0 - best) continue;
+    // úsečka po krocích kratších než polovina dosavadní vzdálenosti; na odstup popisu to stačí
+    const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const n = Math.max(1, Math.ceil(l / Math.max(1, Math.min(x1 - x0, y1 - y0) / 3)));
+    for (let i = 0; i <= n; i++) {
+      const x = a[0] + ((b[0] - a[0]) * i) / n, y = a[1] + ((b[1] - a[1]) * i) / n;
+      const r = Math.hypot(Math.max(x0 - x, 0, x - x1), Math.max(y0 - y, 0, y - y1));
+      if (r < best) best = r;
+      if (best <= 0) return 0;
+    }
+  }
+  return best;
 }
 
 // --- zápis DXF -----------------------------------------------------------------------------------------------------
 
-/** DXF R12 (AC1009): umí ho otevřít prakticky každý CAD i TruTops. Vše na vrstvě 0, souřadnice v mm. */
+/** Vrstva a barva gravírování podle dodaných vzorů (žlutá = 2). */
+export const ENGRAVE_LAYER = "YELLOW";
+
+/** R12 nemá kódování češtiny a řádek nesmí přetéct do dalšího kódu. */
+const plain = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^\x20-\x7e]/g, "?");
+
+/** DXF R12 (AC1009): umí ho otevřít prakticky každý CAD i TruTops. Souřadnice v mm. Vrstva 0 se pálí, YELLOW gravíruje. */
 export function toDxf(d: Drawing): string {
   if (!d.outer || !d.box) throw new Error("prázdný výkres");
   const out: string[] = [];
@@ -553,18 +763,35 @@ export function toDxf(d: Drawing): string {
   put(9, "$EXTMIN"); pt([d.box.x, d.box.y]);
   put(9, "$EXTMAX"); pt([d.box.x + d.box.w, d.box.y + d.box.h]);
   put(0, "ENDSEC");
+  const texts = d.texts ?? [], marks = d.marks ?? [];
+  if (marks.length || texts.length) {
+    put(0, "SECTION"); put(2, "TABLES");
+    put(0, "TABLE"); put(2, "LTYPE"); put(70, "1");
+    put(0, "LTYPE"); put(2, "CONTINUOUS"); put(70, "0"); put(3, "Solid line"); put(72, "65"); put(73, "0"); put(40, 0);
+    put(0, "ENDTAB");
+    put(0, "TABLE"); put(2, "LAYER"); put(70, "2");
+    for (const [name, color] of [["0", "7"], [ENGRAVE_LAYER, "2"]]) {
+      put(0, "LAYER"); put(2, name); put(70, "0"); put(62, color); put(6, "CONTINUOUS");
+    }
+    put(0, "ENDTAB"); put(0, "ENDSEC");
+  }
   put(0, "SECTION"); put(2, "ENTITIES");
-  for (const loop of [d.outer, ...d.inner.map((x) => x.loop)]) {
+  const write = (loop: Loop, layer: string) => {
     for (const s of loop) {
       if (s.t === "line") {
-        put(0, "LINE"); put(8, "0"); pt(s.a); pt(s.b, 1);
+        put(0, "LINE"); put(8, layer); pt(s.a); pt(s.b, 1);
       } else if (s.t === "circle") {
-        put(0, "CIRCLE"); put(8, "0"); pt(s.c); put(40, s.r);
+        put(0, "CIRCLE"); put(8, layer); pt(s.c); put(40, s.r);
       } else {
         const [from, to] = s.sweep > 0 ? [s.a0, s.a0 + s.sweep] : [s.a0 + s.sweep, s.a0]; // ARC jde vždy proti směru hodin
-        put(0, "ARC"); put(8, "0"); pt(s.c); put(40, s.r); put(50, deg(from)); put(51, deg(to));
+        put(0, "ARC"); put(8, layer); pt(s.c); put(40, s.r); put(50, deg(from)); put(51, deg(to));
       }
     }
+  };
+  for (const loop of [d.outer, ...d.inner.map((x) => x.loop)]) write(loop, "0");
+  for (const loop of marks) write(loop, ENGRAVE_LAYER);
+  for (const t of texts) {
+    put(0, "TEXT"); put(8, ENGRAVE_LAYER); pt([t.x, t.y]); put(40, t.h); put(1, plain(t.s));
   }
   put(0, "ENDSEC"); put(0, "EOF");
   return out.join("\r\n") + "\r\n";

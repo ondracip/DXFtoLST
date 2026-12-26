@@ -45,6 +45,7 @@ app.add_middleware(
     allow_origins=os.environ.get("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(","),
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Pages"],
 )
 
 
@@ -146,21 +147,47 @@ async def check(file: UploadFile = File(...), params: str = Form("{}")) -> Dict[
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+_NO_PDF = ("Chybí knihovna pro PDF. Ve složce backend spusťte: "
+           ".venv\\Scripts\\python.exe -m pip install -r requirements.txt")
+
+
 @app.post("/api/pdf")
 async def pdf_parts(file: UploadFile = File(...)) -> Dict[str, Any]:
     """Díly (obrys + otvory) nalezené ve vektorovém PDF; měřítko a výběr potvrzuje uživatel ve frontendu."""
     try:
-        from .pdf_reader import PdfError, read_pdf
+        from .pdf_reader import PdfError, PdfScan, read_pdf
     except ImportError as exc:      # místní instalace bez nové knihovny – zbytek aplikace musí běžet dál
-        raise HTTPException(status_code=501, detail="Chybí knihovna pro PDF. Ve složce backend spusťte: "
-                            ".venv\\Scripts\\python.exe -m pip install -r requirements.txt") from exc
+        raise HTTPException(status_code=501, detail=_NO_PDF) from exc
+    content = await _pdf_bytes(file)
+    try:
+        return await run_in_threadpool(read_pdf, content)
+    except PdfScan as exc:          # 415 = frontend si řekne o obrázek (/api/pdf-image)
+        raise HTTPException(status_code=415, detail=str(exc)) from exc
+    except PdfError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/pdf-image")
+async def pdf_image(file: UploadFile = File(...)) -> Response:
+    """První strana naskenovaného PDF jako PNG; díl v ní hledá prohlížeč stejně jako u TIF."""
+    try:
+        from .pdf_reader import PdfError
+        from .pdf_scan import scan_png
+    except ImportError as exc:
+        raise HTTPException(status_code=501, detail=_NO_PDF) from exc
+    content = await _pdf_bytes(file)
+    try:
+        png, pages = await run_in_threadpool(scan_png, content)
+    except PdfError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return Response(png, media_type="image/png", headers={"X-Pages": str(pages), "Cache-Control": "no-store"})
+
+
+async def _pdf_bytes(file: UploadFile) -> bytes:
     content = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Soubor je příliš velký (limit 25 MB).")
-    try:
-        return await run_in_threadpool(read_pdf, content)
-    except PdfError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return content
 
 
 @app.get("/api/health")
